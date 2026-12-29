@@ -1,0 +1,247 @@
+/// Everything made of light: small triangles whose ink adds to what is behind it. Each function
+/// draws one thing as it is at a given moment, so nothing here remembers anything.
+namespace light
+
+const TAU: f32 = 6.2831855
+const PI: f32 = 3.1415927
+
+@derive(Copy) pub struct Rgb { r: f32, g: f32, b: f32 }
+pub const CYAN: Rgb = Rgb { r: 0.10, g: 0.62, b: 1.0 }
+pub const VIOLET: Rgb = Rgb { r: 0.36, g: 0.18, b: 1.0 }
+pub const PINK: Rgb = Rgb { r: 1.0, g: 0.14, b: 0.48 }
+pub const GREEN: Rgb = Rgb { r: 0.08, g: 0.95, b: 0.42 }
+pub const GOLD: Rgb = Rgb { r: 1.0, g: 0.52, b: 0.12 }
+const WHITE: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 }
+
+// ---- Numbers ----
+
+pub fn sat(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: mix(a.r, b.r, t), g: mix(a.g, b.g, t), b: mix(a.b, b.b, t) } }
+pub fn smooth(x: f32) -> f32 { let u = sat(x); u * u * (3.0 - 2.0 * u) }
+pub fn inout(x: f32) -> f32 { let u = sat(x); u * u * u * (u * (u * 6.0 - 15.0) + 10.0) }
+/// 0 to 1 with a small overshoot, `x` in seconds.
+pub fn spring(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x > 4.0 { 1.0 } else { 1.0 - (-6.5 * x).exp() * ((7.5 * x).cos() + 0.85 * (7.5 * x).sin()) } }
+/// A steady random number for light `i`, use `k`.
+fn rnd(i: u64, k: u64) -> f32 { ((i.to_f32() * 12.9898 + k.to_f32() * 78.233 + 0.37).sin() * 4375.5453).fract().abs() }
+/// Blue to violet to pink.
+fn rainbow(u: f32) -> Rgb { if u < 0.5 { blend(CYAN, VIOLET, u * 2.0) } else { blend(VIOLET, PINK, u * 2.0 - 1.0) } }
+
+// ---- One light ----
+
+/// Ink with next to no coverage: under premultiplied blending it only adds. The coverage can't be 0,
+/// because on macOS and Windows Blood leaves out every pixel of a triangle at or below 0.0005, which
+/// this stays above on soft edges too. Linux draws them all.
+const COVER: f32 = 0.004
+fn ink(c: Rgb, k: f32) -> simd<f16, 4> { std.simd.f32x4.to_f16(std.simd.f32x4.from_array([c.r * k, c.g * k, c.b * k, COVER])) }
+fn p2(x: f32, y: f32) -> simd<f32, 2> { std.simd.f32x2.from_array([x, y]) }
+
+/// A disc that fades from its middle to its rim, in `n` slices.
+fn disc(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, c: Rgb, k: f32, n: u64) {
+    let (mid, rim) = (ink(c, k), ink(c, 0.0))
+    let (s, co) = (TAU / n.to_f32()).sin_cos()
+    let (dx, dy): (f32, f32) = (r, 0.0)
+    for _ in 0..n {
+        let (ex, ey) = (dx * co - dy * s, dx * s + dy * co)
+        out.push(ui.engine.TriInst { a: p2(x, y), b: p2(x + dx, y + dy), c: p2(x + ex, y + ey), ink_a: mid, ink_b: rim, ink_c: rim, meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0u32, 0u32, 0u32]) })
+        dx = ex
+        dy = ey
+    }
+}
+/// A small light: a hot core in a colored halo.
+pub fn spark(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, c: Rgb, k: f32) {
+    if k < 0.004 { return }
+    disc(mut out, x, y, r * 2.6, c, k * 0.30, 8)
+    disc(mut out, x, y, r, blend(c, WHITE, 0.45), k, 6)
+}
+/// A big soft light.
+pub fn glow(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, c: Rgb, k: f32) {
+    if k < 0.002 { return }
+    disc(mut out, x, y, r, c, k * 0.25, 40)
+    disc(mut out, x, y, r * 0.66, c, k * 0.30, 36)
+    disc(mut out, x, y, r * 0.36, c, k * 0.45, 28)
+}
+
+// ---- Behind everything ----
+
+/// How long the background takes to come around, in seconds.
+const ROUND: f32 = 40.0
+
+fn sky_at(x: f32, y: f32, p: f32) -> (Rgb, f32) {
+    let a = (x * 3.1 + (y * 2.3 + p).sin() * 0.9 + p).sin()
+    let b = (y * 4.0 - x * 2.2 + (x * 3.7 - p).cos() * 1.1 - p).sin()
+    let c = (x * 5.3 + y * 3.1 + p * 2.0).sin()
+    let k = std.f32.max(0.0, a * 0.55 + b * 0.45 + c * 0.18)
+    (rainbow(sat(0.5 + 0.5 * b)), k * k * (0.25 + 0.75 * (1.0 - y)) * 0.085)
+}
+
+/// Slow colored light over a `w` by `h` window, and dust at different depths in front of it.
+pub fn sky(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32, drift: f32) {
+    let p = TAU * drift / ROUND
+    let (nx, ny): (u64, u64) = (28, 20)
+    let at: Vec<simd<f16, 4>> = []
+    for j in 0..ny + 1 {
+        for i in 0..nx + 1 {
+            let (c, k) = sky_at(i.to_f32() / nx.to_f32(), j.to_f32() / ny.to_f32(), p)
+            at.push(ink(c, k))
+        }
+    }
+    // Shared edges have to be exact, or they would show as lines.
+    let meta = std.simd.u32x4.from_array([ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA, 0u32, 0u32])
+    let (sx, sy) = (w / nx.to_f32(), h / ny.to_f32())
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x0, y0, x1, y1) = (i.to_f32() * sx, j.to_f32() * sy, (i + 1).to_f32() * sx, (j + 1).to_f32() * sy)
+            let q = j * (nx + 1) + i
+            out.push(ui.engine.TriInst { a: p2(x0, y0), b: p2(x1, y0), c: p2(x1, y1), ink_a: at[q], ink_b: at[q + 1], ink_c: at[q + nx + 2], meta })
+            out.push(ui.engine.TriInst { a: p2(x0, y0), b: p2(x1, y1), c: p2(x0, y1), ink_a: at[q], ink_b: at[q + nx + 2], ink_c: at[q + nx + 1], meta })
+        }
+    }
+    // The same density in a small and a big window.
+    let n = std.num.min(900u64, (w * h / 1700.0).to_u64())
+    for i in 0..n {
+        let z = rnd(i, 1)
+        let turns: f32 = if rnd(i, 7) > 0.5 { 1.0 } else { -1.0 }
+        let ph = rnd(i, 4) * TAU
+        let x = rnd(i, 2) * (w + 80.0) - 40.0 + (p * turns + ph).sin() * (14.0 + 50.0 * z)
+        let y = rnd(i, 3) * (h + 80.0) - 40.0 + (p * turns + ph).cos() * (8.0 + 30.0 * z)
+        let blink = 0.55 + 0.45 * (p * (4.0 + (rnd(i, 5) * 9.0).floor()) + ph).sin()
+        let c = blend(CYAN, if i % 3 == 0 { PINK } else { VIOLET }, rnd(i, 6))
+        if z > 0.965 { disc(mut out, x, y, 26.0 + 30.0 * rnd(i, 8), c, 0.05 * blink, 28) }
+        else { spark(mut out, x, y, 0.7 + 1.3 * z * z, c, (0.10 + 0.5 * z * z) * blink) }
+    }
+}
+
+// ---- The name ----
+
+fn digit(b: u8) -> u32 {
+    if b >= 97u8 { (b - 71u8).to_u32() } else if b == 95u8 { 63u32 } else if b >= 65u8 { (b - 65u8).to_u32() } else if b >= 48u8 { (b + 4u8).to_u32() } else { 62u32 }
+}
+fn coord(i: u64) -> f32 { (digit(NAME.byte(i * 2)) * 64u32 + digit(NAME.byte(i * 2 + 1))).to_f32() / 4096.0 }
+
+/// Where the name is drawn: its left top corner and its width.
+@derive(Copy) pub struct Spot { x: f32, y: f32, w: f32 }
+
+/// The lights that form the name at `big` and then fly to the title at `small`. `born` is the
+/// seconds since they started, `open` since they were let go, below 0 before that.
+pub fn name(mut out: Vec<ui.engine.TriInst>, big: Spot, small: Spot, born: f32, open: f32) {
+    let stand = smooth((born - 1.0) / 0.9) * (1.0 - smooth((open + 0.05) / 0.7))
+    glow(mut out, big.x + big.w * 0.3, big.y + big.w * 0.09, big.w * 0.42, CYAN, 0.13 * stand)
+    glow(mut out, big.x + big.w * 0.7, big.y + big.w * 0.09, big.w * 0.42, PINK, 0.12 * stand)
+    let size = std.f32.clamp(big.w / 800.0, 0.55, 1.0)
+    for i in 0..NAME.len() / 4 {
+        let (u, v) = (coord(i * 2), coord(i * 2 + 1))
+        let d = rnd(i, 11)
+        let leave = inout((open - 0.35 * u - 0.25 * d) / 0.85)
+        if leave >= 1.0 { continue }
+        let ang = rnd(i, 12) * TAU
+        let gather = inout((born - 0.05 - 0.75 * d) / 1.35)
+        let spin = ang + (1.0 - gather) * (2.4 + d)
+        let r = (260.0 + 620.0 * rnd(i, 13)) * (1.0 - gather)
+        let wx = big.x + u * big.w + (born * 2.6 + ang).sin() * 1.1 * gather + spin.cos() * r
+        let wy = big.y + v * big.w + (born * 2.1 + ang * 2.0).cos() * 1.1 * gather + spin.sin() * r * 0.72
+        // They fly to the title along an arc.
+        let arc = (leave * PI).sin() * (60.0 + 150.0 * d)
+        let x = mix(wx, small.x + u * small.w, leave) + arc * 0.5
+        let y = mix(wy, small.y + v * small.w, leave) + arc
+        // A band of brightness crosses the word every few seconds while it stands.
+        let sweep = if born < 1.0 { -1.0 } else { ((born - 1.0) / 3.4).fract() * 3.0 - 0.3 }
+        let band = 1.0 - sat((u - sweep).abs() * 7.0)
+        let k = (0.25 + 0.75 * gather) * sat(born * 2.5) * (1.0 - smooth((leave - 0.72) / 0.28)) * (0.62 + 0.25 * d + 1.5 * band)
+        spark(mut out, x, y, mix(mix(1.5, 2.05, gather), 0.7, leave) * size + band, rainbow(u), k)
+    }
+}
+
+// ---- On the cards ----
+
+/// The path of a change: four stops `gap` apart, the first at (x, y). `at` is the stop it has come
+/// to, and may be between two; `c` is the color of its state.
+pub fn path(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, gap: f32, at: f32, c: Rgb, drift: f32) {
+    let end = x + at * gap
+    let rail = (gap * 3.0 / 3.0).to_u64()
+    for i in 0..rail + 1 {
+        let rx = x + i.to_f32() * 3.0
+        let on = rx <= end
+        disc(mut out, rx, y, if on { 1.7 } else { 1.2 }, if on { c } else { VIOLET }, if on { 0.55 } else { 0.30 }, 6)
+    }
+    for i in 0..(40.0 + 40.0 * at).to_u64() {
+        let q = (rnd(i, 21) + drift * (0.16 + 0.16 * rnd(i, 22))).fract()
+        let sway = 9.0 * rnd(i, 23) * (q * PI).sin()
+        let yy = y + (q * 17.0 + rnd(i, 24) * TAU + drift * 2.4).sin() * sway
+        spark(mut out, mix(x, end, q), yy, 0.8 + 1.1 * rnd(i, 25), blend(c, WHITE, 0.15 * rnd(i, 26)), 0.85 * sat(q * 9.0) * sat((1.0 - q) * 9.0))
+    }
+    let pulse = 0.5 + 0.5 * (drift * 3.2).sin()
+    for i in 0..4u64 {
+        let now = sat(1.0 - (at - i.to_f32()).abs())
+        let on = sat(at - i.to_f32() + 1.0)
+        glow(mut out, x + i.to_f32() * gap, y, 26.0 + 14.0 * now * pulse, c, 0.25 * on + 0.9 * now)
+        spark(mut out, x + i.to_f32() * gap, y, 5.0 + 1.5 * now * pulse, if on > 0.5 { c } else { VIOLET }, 0.3 + 0.7 * on)
+    }
+}
+
+/// The ring around the count of merged changes. `hit` is the seconds since one more arrived.
+pub fn ring(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, full: bool, drift: f32, hit: f32) {
+    let kick = if hit > 0.0 && hit < 8.0 { (-3.0 * hit).exp() } else { 0.0 }
+    let n: u64 = if full { 460 } else { 90 }
+    for i in 0..n {
+        let lane = rnd(i, 31)
+        let th = TAU * (i.to_f32() / n.to_f32() + drift / ROUND * (if lane > 0.5 { 3.0 } else { 2.0 }))
+        let rr = r + (lane - 0.5) * 15.0 + (th * 3.0 + drift * 1.8).sin() * 3.0 + kick * (18.0 + 46.0 * rnd(i, 32))
+        let c = blend(blend(VIOLET, PINK, 0.5 + 0.5 * th.sin()), GREEN, kick)
+        spark(mut out, x + th.cos() * rr, y + th.sin() * rr, 0.7 + 1.0 * rnd(i, 33), c, 0.35 + 0.45 * rnd(i, 34) + kick * 0.5)
+    }
+    glow(mut out, x, y, r * 1.7, blend(VIOLET, GREEN, kick), (if full { 0.10 } else { 0.04 }) + 0.4 * kick)
+}
+
+/// The mark of an issue. `near` is 1 under the pointer, when small lights circle it.
+pub fn mark(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, free: bool, near: f32, drift: f32) {
+    let c = blend(if free { CYAN } else { VIOLET }, PINK, near)
+    spark(mut out, x, y, 3.2 + 2.2 * near, c, (if free { 0.75 } else { 0.35 }) + 0.5 * near)
+    if near < 0.02 { return }
+    for j in 0..9u64 {
+        let (s, co) = (TAU * (j.to_f32() / 9.0 + drift / 2.4)).sin_cos()
+        spark(mut out, x + co * 13.0 * near, y + s * 13.0 * near, 1.2, c, near * 0.9)
+    }
+}
+
+/// How long `burst` takes, in seconds.
+pub const BURST: f32 = 2.8
+/// When the lights of a burst reach the ring.
+pub const LAND: f32 = 0.6
+
+/// A merge, `u` seconds after it lit up at (0, 0). `hop` leads from there to the ring.
+pub fn burst(mut out: Vec<ui.engine.TriInst>, u: f32, hop: Option<(f32, f32)>) {
+    if u < 0.0 || u > BURST { return }
+    let flash = (-5.0 * u).exp()
+    glow(mut out, 0.0, 0.0, 420.0, GREEN, 0.55 * flash)
+    glow(mut out, 0.0, 0.0, 120.0, WHITE, 0.9 * flash)
+    for k in 0..2u64 {
+        let w = u - k.to_f32() * 0.12
+        if w <= 0.0 || w > 1.7 { continue }
+        let r = 420.0 * (1.0 - (-2.6 * w).exp())
+        for i in 0..400u64 {
+            let (s, co) = (TAU * i.to_f32() / 400.0).sin_cos()
+            spark(mut out, co * r, s * r, 1.6, if k == 0 { GREEN } else { CYAN }, 0.7 * (-3.2 * w).exp())
+        }
+    }
+    let drag = (1.0 - (-2.4 * u).exp()) / 2.4
+    for i in 0..1400u64 {
+        let life = 1.0 + 1.7 * rnd(i, 44)
+        if u > life { continue }
+        let (s, co) = (rnd(i, 41) * TAU).sin_cos()
+        let far = (90.0 + 640.0 * rnd(i, 42) * rnd(i, 43)) * drag * 1.5
+        let q = rnd(i, 45)
+        let c = if q < 0.45 { GREEN } else if q < 0.7 { CYAN } else if q < 0.88 { GOLD } else { PINK }
+        let left = 1.0 - u / life
+        let twinkle = 0.65 + 0.35 * (u * 22.0 + q * 60.0).sin()
+        spark(mut out, co * far, s * far - 40.0 * drag + 60.0 * u * u, 0.9 + 1.7 * rnd(i, 46) * left, c, left * twinkle * 1.1)
+    }
+    let .Some((hx, hy)) = hop else { return }
+    for i in 0..260u64 {
+        let g = inout((u - 0.05 - 0.3 * rnd(i, 51)) / 0.6)
+        if g <= 0.0 || g >= 1.0 { continue }
+        let (s, co) = (rnd(i, 52) * TAU).sin_cos()
+        let lift = (g * PI).sin() * (40.0 + 90.0 * rnd(i, 53))
+        spark(mut out, (hx + co * 62.0) * g + lift * 0.6, (hy + s * 62.0) * g + lift * 0.5, 1.6, GREEN, 1.0)
+    }
+}

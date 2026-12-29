@@ -1,0 +1,80 @@
+/// Draws the app without a window, with made-up answers from GitHub, and writes the frames as raw
+/// BGRA pixels. `tests/picture.sh` builds and runs it; nothing here is part of the app.
+namespace app.picture
+
+const NOW: i64 = 1798570800000000000
+const ME: str = "eduardocruz"
+
+priv fn number(name: str, other: u64) -> u64 needs { std.sys.Env } {
+    let .Some(x) = std.sys.Env.var(name) else { return other }
+    let n: u64 = 0
+    for i in 0..x.len() { n = n * 10 + (x.byte(i) - 48u8).to_u64() }
+    n
+}
+priv fn pull(n: u64, title: str, state: str, merged: str) -> str {
+    let at = if merged.is_empty() { "null" } else { "\"${merged}\"" }
+    "{\"number\":${n},\"title\":\"${title}\",\"state\":\"${state}\",\"created_at\":\"2026-12-25T12:00:00Z\",\"head\":{\"sha\":\"a${n}\"},\"user\":{\"login\":\"${ME}\"},\"merged_at\":${at}}"
+}
+priv fn issue(n: u64, title: str, at: str, comments: u64, taken: bool) -> str {
+    let who = if taken { "[{\"login\":\"someone\"}]" } else { "[]" }
+    "{\"number\":${n},\"title\":\"${title}\",\"created_at\":\"2026-12-${at}T12:00:00Z\",\"comments\":${comments},\"assignees\":${who}}"
+}
+
+/// GitHub's answer to the current question in `scene`.
+priv fn reply(s: app.App, scene: str) -> str {
+    let ask = app.path(s)
+    if ask.contains("/pulls?") {
+        let nine = "Say that SPEND_ALLOWANCE_SET adds to a live allowance"
+        let ten = pull(10, "Correct the alert that says the chain bars a key used elsewhere", "closed", "2026-12-29T14:00:00Z")
+        if scene == "merge" { return "[${pull(9, nine, "closed", "2026-12-29T17:59:00Z")},${ten}]" }
+        return "[${pull(9, nine, "open", "")},${pull(12, "Explain what a validator does on its first day", "open", "")},${ten}]"
+    }
+    if ask.contains("/issues?") {
+        return "[${issue(37, "UX improvement: clarify daily agreement and network participation", "28", 0, false)},${issue(36, "Should bugs that only affect the test chain be reported publicly?", "28", 0, false)},${issue(17, "chain-block: Ahead records the wrong time for a new Ethereum listing", "25", 2, false)},${issue(7, "The two TDH readers disagree on five kinds of test file", "24", 0, false)},${issue(2, "Independent release and replay verification tool", "23", 0, false)},${issue(32, "Distinguish retired checksum downloads from release verification failures", "28", 1, true)}]"
+    }
+    if ask.contains("/timeline?") {
+        if ask.contains("/9/") { return "[{\"event\":\"committed\",\"committer\":{\"date\":\"2026-12-25T12:00:00Z\"}},{\"event\":\"commented\",\"user\":{\"login\":\"maintainer\"},\"created_at\":\"2026-12-28T12:00:00Z\"}]" }
+        return "[]"
+    }
+    if ask.contains("/check-runs") { return "{\"check_runs\":[{\"status\":\"completed\",\"conclusion\":\"success\"}]}" }
+    if ask.contains("/actions/") { return if ask.contains("a12") { "{\"workflow_runs\":[{\"conclusion\":\"action_required\"}]}" } else { "{\"workflow_runs\":[]}" } }
+    "{\"mergeable\":true}"
+}
+
+pub fn main() -> u8 { provide { std.sys.Host, ui.WindowHost } { match try record() { .Ok(c) => c, .Err(_) => 9u8 } } }
+
+priv fn record() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let scene = std.sys.Env.var("SCENE") ?? "turn"
+    let (w, h) = (number("W", 1120).to_f32(), number("H", 800).to_f32())
+    let (fps, from, to, every) = (number("FPS", 30), number("FROM", 0), number("TO", 1), number("EVERY", 1))
+    let s = app.App { now_ns: NOW }
+    if scene == "welcome" { s.asking = true } else { s.me = ME; s.typed = ME; s.known = .Some([10u64]); app.start(mut s) }
+    s.show.still = scene == "still"
+    let sh = ui.Window.open(w, h, "MemeHelp", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2u8 }
+    let view = ui.Scene.open<app.Msg>(2048, w, h)
+    let out = std.sys.Fs.open(std.sys.Env.var("OUT") ?? "out.raw", .Truncate)?
+    defer { let _ = try std.sys.Fs.close(move out) }
+    for f in 0..to {
+        // GitHub takes a second and a half in this story.
+        if s.show.t > 1.5 { while !app.path(s).is_empty() { app.answered(mut s, 200i32, std.bytes.of_str(reply(s, scene)), 0) } }
+        // The layout is needed a little ahead, to aim the lights.
+        if f + 3 >= from {
+            view.input(mut s, ui.Input.Tick { now_ns: f * 1000000000 / fps + 1 })
+            view.invalidate()
+            app.aim(mut s, view)
+            let kind = view.step_host(s, mut sh)
+            let _ = sh.present_offscreen(mut view, kind, false)
+            if f >= from && (f - from) % every == 0 {
+                let size = sh.pixel_size().byte_len()
+                let px = std.buf.filled<u8>(size, 0u8)
+                let got = { let dst: [u8] = std.buf.slice_u8_mut(mut px, 0u64, size); sh.read_pixels(mut dst) }
+                if got != size || got == 0 { return 3u8 }
+                std.sys.Fs.write_all(out, px.view_of())?
+            }
+        }
+        s.show.tick(1.0 / fps.to_f32(), true, true)
+    }
+    sh.close()
+    0u8
+}
