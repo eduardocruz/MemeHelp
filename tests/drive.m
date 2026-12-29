@@ -43,13 +43,13 @@ static void picture(NSString *name) {
 }
 
 void mh_drive_start(void) {
-    at(2.0, ^{ picture(@"1-welcome"); click(430, 450); });
+    at(2.0, ^{ picture(@"1-welcome"); click(560, 484); });
     at(2.5, ^{ type("nobody-zz-q9x7"); });
     at(3.0, ^{ key(36, 0); });
-    at(5.5, ^{ picture(@"2-unknown-name"); click(430, 440); key(0, kCGEventFlagMaskCommand); });
+    at(5.5, ^{ picture(@"2-unknown-name"); click(560, 484); key(0, kCGEventFlagMaskCommand); });
     at(6.0, ^{ type(getenv("MEMEHELP_USER")); });
     at(6.5, ^{ key(36, 0); });
-    at(13.0, ^{ picture(@"3-my-help"); if (getenv("MEMEHELP_OPEN")) click(788, 242); });
+    at(13.0, ^{ picture(@"3-my-help"); if (getenv("MEMEHELP_OPEN")) click(862, 268); });
     at(14.5, ^{ picture(@"4-after"); [window() performClose:nil]; });
     at(17.0, ^{ printf("window did not close\n"); fflush(stdout); _exit(9); });
 }

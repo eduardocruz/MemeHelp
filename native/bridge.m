@@ -1,5 +1,5 @@
-// What Blood 0.0.19 has no safe API for: HTTPS (its own TLS is unaudited, so requests go through
-// macOS) and the system appearance.
+// What Blood 0.0.26 has no safe API for: HTTPS (its own TLS is unaudited, so requests go through
+// macOS) and the "Reduce motion" setting.
 #import <AppKit/AppKit.h>
 #include <stdatomic.h>
 
@@ -50,9 +50,7 @@ uint64_t mh_fetch_take(uint8_t *out, size_t cap) {
     return n;
 }
 
-// Read from the preference, because Blood pins the window's own appearance.
-int mh_is_dark(void) {
-    @autoreleasepool {
-        return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
-    }
+// "Reduce motion" in the Mac's accessibility settings.
+int mh_still(void) {
+    @autoreleasepool { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 }
