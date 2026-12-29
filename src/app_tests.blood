@@ -1,0 +1,83 @@
+namespace app
+
+const NOW: i64 = 1767571200000000000
+
+priv fn asking(name: str) -> App {
+    let s = App { typed: name.clone(), now_ns: NOW }
+    start(mut s)
+    s
+}
+/// GitHub answers the current question with `text`.
+priv fn says(mut s: App, text: str) { answered(mut s, 200i32, std.bytes.of_str(text), 0) }
+
+const PULLS: str = r#"[{"number":7,"title":"Mine","state":"open","created_at":"2026-01-01T00:00:00Z","head":{"sha":"abc"},"body":"Fixes #1","user":{"login":"Ana"}},{"number":6,"title":"Old","state":"closed","created_at":"2026-01-01T00:00:00Z","head":{"sha":"d"},"body":null,"user":{"login":"Ana"},"merged_at":"2026-01-02T00:00:00Z"}]"#
+const ISSUES: str = r#"[{"number":1,"title":"One","created_at":"2026-01-01T00:00:00Z","comments":0},{"number":2,"title":"Two","created_at":"2026-01-01T00:00:00Z","comments":3},{"number":7,"title":"Mine","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"url":"x"}}]"#
+
+test "a whole look, one question after the other" {
+    let s = asking(" ana ")
+    assert path(s) == "/users/ana"
+    says(mut s, "{\"login\":\"Ana\",\"id\":1}")
+    assert s.me == "Ana" && s.typed == "Ana" && s.unsaved
+    assert path(s).ends_with("/pulls?state=all&per_page=100&page=1")
+    says(mut s, PULLS)
+    assert path(s).ends_with("/issues?state=open&per_page=100&page=1")
+    says(mut s, ISSUES)
+    assert path(s).ends_with("/pulls/7")
+    says(mut s, "{\"mergeable\":null}")
+    assert path(s).ends_with("/issues/7/timeline?per_page=100&page=1")
+    says(mut s, "[]")
+    assert path(s).ends_with("/commits/abc/check-runs?per_page=100")
+    says(mut s, "{\"check_runs\":[]}")
+    assert path(s).ends_with("/actions/runs?per_page=100&head_sha=abc")
+    says(mut s, "{\"workflow_runs\":[{\"status\":\"completed\",\"conclusion\":\"action_required\"}]}")
+    assert path(s) == "" && s.problem == ""
+    let .Some(b) = s.board else { assert false; return }
+    assert b.mine.len() == 1 && b.mine[0].standing.turn is .Theirs
+    assert b.over.len() == 1 && b.over[0].number == 6
+    assert b.leads.len() == 2 && b.leads[0].issue.number == 2 && b.leads[1].pulls == [7u64]
+}
+
+test "without a username the issues still show" {
+    let s = asking("")
+    says(mut s, PULLS)
+    says(mut s, ISSUES)
+    let .Some(b) = s.board else { assert false; return }
+    assert b.mine.is_empty() && b.over.is_empty() && b.leads.len() == 2
+}
+
+test "a failed look keeps the last one and says why" {
+    let s = asking("")
+    says(mut s, PULLS); says(mut s, ISSUES)
+    start(mut s)
+    answered(mut s, 0i32, [], 0)
+    assert s.board.is_some() && s.step is .Rest && s.problem.contains("internet")
+    start(mut s)
+    assert s.problem == ""
+    answered(mut s, 403i32, [], NOW / 1000000000 + 600)
+    assert s.board.is_some() && s.problem.ends_with("Try again in 11 minutes.")
+    start(mut s)
+    answered(mut s, 403i32, [], 0)
+    assert s.problem.ends_with("Try again in a few minutes.")
+    start(mut s)
+    says(mut s, "<html>")
+    assert s.board.is_some() && s.step is .Rest && s.problem.contains("could not be read")
+}
+
+test "usernames that don't exist or can't" {
+    let s = asking("nobody-here")
+    answered(mut s, 404i32, [], 0)
+    assert s.problem == "There is no GitHub account called nobody-here." && s.me == ""
+    let bad = asking("a/b")
+    assert bad.step is .Rest && !bad.problem.is_empty()
+}
+
+test "it looks again by itself, but not while looking or right after a failure" {
+    let s = asking("")
+    s.now_ns += STALE_NS + 1
+    assert !stale(s)
+    answered(mut s, 0i32, [], 0)
+    assert stale(s)
+    start(mut s)
+    answered(mut s, 0i32, [], 0)
+    assert !stale(s)
+}

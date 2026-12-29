@@ -1,0 +1,14 @@
+/// The app's real window, driven by tests/drive.m. `tests/window.sh` builds and runs it; nothing
+/// here is part of the app.
+namespace app.window
+
+extern service Drive {
+    fn start() = "mh_drive_start"
+}
+
+pub fn main() {
+    provide { std.sys.Host, ui.WindowHost, app.Native, Drive, ui.desktop.Host.Live } {
+        Drive.start()
+        app.run(std.sys.Env.var("MEMEHELP_DIR") ?? "")
+    }
+}

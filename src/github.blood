@@ -1,0 +1,199 @@
+/// What GitHub says about one repository, and what it means for the person helping. No network and
+/// no screen here: text comes in, answers go out.
+namespace github
+
+@derive(std.Json) pub struct User { login: str }
+@derive(std.Json) pub struct Head { sha: str }
+
+@derive(std.Json)
+pub struct Pull {
+    number: u64
+    title: str
+    state: str
+    created_at: str
+    head: Head
+    body: Option<str> = .None
+    user: Option<User> = .None
+    merged_at: Option<str> = .None
+    draft: Option<bool> = .None
+}
+
+/// Only its presence matters: GitHub lists pull requests among the issues and marks them with this.
+@derive(std.Json) pub struct Mark { url: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Issue {
+    number: u64
+    title: str
+    created_at: str
+    comments: u64
+    user: Option<User> = .None
+    assignees: Option<Vec<User>> = .None
+    pull_request: Option<Mark> = .None
+}
+
+/// GitHub works `mergeable` out in the background: absent means it doesn't know yet.
+@derive(std.Json) pub struct Detail { mergeable: Option<bool> = .None, draft: Option<bool> = .None }
+
+@derive(std.Json) pub struct Stamp { date: str }
+
+/// One thing that happened on a pull request.
+@derive(std.Json)
+pub struct Event {
+    event: Option<str> = .None
+    user: Option<User> = .None
+    actor: Option<User> = .None
+    state: Option<str> = .None
+    created_at: Option<str> = .None
+    submitted_at: Option<str> = .None
+    committer: Option<Stamp> = .None
+}
+
+@derive(std.Json) pub struct Check { status: Option<str> = .None, conclusion: Option<str> = .None }
+@derive(std.Json) pub struct Checks { check_runs: Vec<Check> }
+@derive(std.Json) pub struct Runs { workflow_runs: Vec<Check> }
+
+@derive(Eq, Copy) pub enum Turn { Yours, Theirs }
+
+/// Where one of the person's open pull requests stands.
+pub struct Standing {
+    turn: Turn
+    /// What has to happen next, in a sentence.
+    next: str
+    /// The automatic checks, in a sentence.
+    checks: str
+}
+
+/// An open issue and the open pull requests that name it.
+pub struct Lead {
+    issue: Issue
+    pulls: Vec<u64>
+    /// Who it is assigned to, "" for nobody.
+    taken_by: str
+}
+
+pub fn Lead.open(l: Lead) -> bool { l.pulls.is_empty() && l.taken_by.is_empty() }
+
+pub fn login(u: Option<User>) -> str { match u { .Some(x) => x.login.clone(), .None => "" } }
+
+/// GitHub ends the login of every app with "[bot]".
+priv fn is_bot(name: str) -> bool { name.ends_with("[bot]") }
+
+pub fn is_by(p: Pull, me: str) -> bool { !me.is_empty() && std.text.eq_ignore_ascii_case(login(p.user), me) }
+
+/// Whether `name` could be a GitHub account: it becomes part of an address.
+pub fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 39 { return false }
+    for i in 0..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != 45u8 { return false } }
+    true
+}
+
+/// Whether `text` names issue `number` of `repo` ("owner/name"): #12, owner/name#12 or its address.
+pub fn names(text: str, repo: str, number: u64) -> bool {
+    named_by(text, "#${number}", repo) || named_by(text, "${repo}/issues/${number}", "")
+}
+
+/// `what` in `text`, not running on into another digit. A word right before it must be `owner`.
+priv fn named_by(text: str, what: str, owner: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let at = try { text.find_from(what, from)? } catch { _ => return false }
+        let end = at + what.len()
+        let runs_on = end < text.len() && std.text.is_ascii_digit(text.byte(end))
+        let before = if at == 0 { 32u8 } else { text.byte(at - 1) }
+        let joined = std.text.is_ascii_alnum(before) || before == 95u8 || before == 45u8 || before == 46u8
+        let owned = !owner.is_empty() && at >= owner.len() && std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(std.bytes.of_str(text)[at - owner.len()..at]), owner)
+        if !runs_on && (owner.is_empty() || !joined || owned) { return true }
+        from = end
+    }
+    false
+}
+
+/// The open issues, those nobody is on first, each with the open pull requests that name it.
+pub fn leads(issues: Vec<Issue>, pulls: Vec<Pull>, repo: str) -> Vec<Lead> {
+    let free: Vec<Lead> = []
+    let taken: Vec<Lead> = []
+    for i in issues {
+        if i.pull_request.is_some() { continue }
+        let on: Vec<u64> = []
+        for p in pulls { if p.state == "open" && (names(p.title, repo, i.number) || names(p.body ?? "", repo, i.number)) { on.push(p.number) } }
+        on.sort()
+        let people = match i.assignees { .Some(all) => std.text.join([u.login.clone() for u in all], ", "), .None => "" }
+        let lead = Lead { issue: i.clone(), pulls: move on, taken_by: move people }
+        if lead.open() { free.push(move lead) } else { taken.push(move lead) }
+    }
+    for l in taken { free.push(l.clone()) }
+    free
+}
+
+/// Says whose turn it is on `me`'s open pull request.
+pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>, runs: Vec<Check>) -> Standing {
+    // Times are all UTC in the same form, so their order is the order of the text.
+    let mine = ""
+    let asked = ""
+    let asked_by = ""
+    let wants_change = ""
+    let approved_by = ""
+    let seen = false
+    for e in events {
+        let what = e.event ?? ""
+        let who = if what == "reviewed" || what == "commented" { login(e.user) } else { login(e.actor) }
+        let when = if what == "committed" { match e.committer { .Some(s) => s.date.clone(), .None => "" } } else { match e.submitted_at { .Some(t) => t.clone(), .None => match e.created_at { .Some(t) => t.clone(), .None => "" } } }
+        let talk = what == "reviewed" || what == "commented"
+        if what == "committed" || (std.text.eq_ignore_ascii_case(who, me) && (talk || what == "head_ref_force_pushed")) {
+            if std.text.cmp(when, mine) is .Greater { mine = when.clone() }
+            continue
+        }
+        if !talk || who.is_empty() || is_bot(who) { continue }
+        seen = true
+        let verdict = std.text.lower(e.state ?? "")
+        if what == "reviewed" && verdict == "approved" {
+            approved_by = who.clone()
+            if wants_change == who { wants_change = "" }
+            if asked_by == who { asked = ""; asked_by = "" }
+            continue
+        }
+        if what == "reviewed" && verdict == "dismissed" { if approved_by == who { approved_by = "" }; continue }
+        if what == "reviewed" && verdict == "changes_requested" { wants_change = who.clone(); if approved_by == who { approved_by = "" } }
+        if !(std.text.cmp(when, asked) is .Less) { asked = when.clone(); asked_by = who.clone() }
+    }
+    let waiting = !asked_by.is_empty() && std.text.cmp(asked, mine) is .Greater
+
+    let (passed, failed, going): (u64, u64, u64) = (0, 0, 0)
+    for c in checks {
+        match c.conclusion {
+            .Some(end) => if end == "failure" || end == "timed_out" { failed += 1 } else if end == "success" { passed += 1 }
+            .None => going += 1
+        }
+    }
+    let held: u64 = 0
+    for r in runs { if r.conclusion == .Some("action_required") { held += 1 } }
+    let parts: Vec<str> = []
+    if failed > 0 { parts.push("${count(failed, "check")} failed") }
+    if passed > 0 { parts.push("${count(passed, "check")} passed") }
+    if going > 0 { parts.push("${count(going, "check")} running") }
+    if held > 0 { parts.push("${count(held, "group")} of checks not started") }
+    let line = if parts.is_empty() { "No automatic checks yet" } else { std.text.join(parts, " · ") }
+
+    let (turn, next) =
+        if detail.mergeable == .Some(false) { (Turn.Yours, "It conflicts with newer changes in the project. Update your branch.") }
+        else if failed > 0 { (Turn.Yours, "An automatic check failed. Open it to see what broke.") }
+        else if waiting && wants_change == asked_by { (Turn.Yours, "${asked_by} asked for changes.") }
+        else if waiting { (Turn.Yours, "${asked_by} wrote to you after your last change. Read it and answer.") }
+        else if detail.draft == .Some(true) { (Turn.Yours, "It is still a draft. Mark it as ready when you want a review.") }
+        else if !wants_change.is_empty() { (Turn.Theirs, "You answered. ${wants_change} has to look again.") }
+        else if !approved_by.is_empty() { (Turn.Theirs, "Approved by ${approved_by}. A maintainer has to merge it.") }
+        else if held > 0 { (Turn.Theirs, "A maintainer has to allow the automatic checks to run, then review it.") }
+        else if seen { (Turn.Theirs, "You answered the last message. Waiting for a review.") }
+        else { (Turn.Theirs, "Waiting for a first review.") }
+    Standing { turn, next: move next, checks: move line }
+}
+
+pub fn count(n: u64, what: str) -> str { if n == 1 { "1 ${what}" } else { "${n} ${what}s" } }
+
+/// "3 days ago", from a GitHub time and the clock.
+pub fn ago(when: str, now_ns: i64) -> str {
+    let then = try { std.time.parse_rfc3339(when)? } catch { _ => return "" }
+    let mins = if now_ns > then.ns { ((now_ns - then.ns) / 60000000000).to_u64() } else { 0u64 }
+    if mins == 0 { "just now" } else if mins < 60 { "${count(mins, "minute")} ago" } else if mins < 1440 { "${count(mins / 60, "hour")} ago" } else { "${count(mins / 1440, "day")} ago" }
+}

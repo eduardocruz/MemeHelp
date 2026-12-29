@@ -1,0 +1,301 @@
+/// The app's state, what it asks GitHub for and in which order, and its one screen.
+namespace app
+
+/// The projects followed. One for now; the screen shows the first.
+pub const REPOS: [str; 1] = ["6529-Collections/6529-validator"]
+
+/// How long the screen stays before asking GitHub again by itself. Without an account GitHub
+/// answers 60 questions an hour, and one look costs 2 plus 4 for each open pull request.
+const STALE_NS: i64 = 1800000000000
+
+pub enum Msg {
+    Typed { text: str }
+    Refresh
+    /// Opens a page of the project in the browser.
+    Visit { path: str }
+}
+
+/// One of the person's open pull requests.
+pub struct Mine { pull: github.Pull, standing: github.Standing }
+
+/// Everything one look at GitHub brought back.
+pub struct Board {
+    mine: Vec<Mine> = []
+    /// The person's pull requests that are over, merged or not, newest first.
+    over: Vec<github.Pull> = []
+    leads: Vec<github.Lead> = []
+}
+
+/// The question GitHub is answering.
+@derive(Eq, Copy)
+pub enum Step { Rest, Who, Pulls { page: u64 }, Issues { page: u64 }, Detail { at: u64 }, Events { at: u64, page: u64 }, Checks { at: u64 }, Runs { at: u64 } }
+
+/// Answers so far, kept apart until all are in: a look that fails leaves the last one on screen.
+pub struct Look {
+    pulls: Vec<github.Pull> = []
+    issues: Vec<github.Issue> = []
+    /// The person's open pull requests.
+    open: Vec<github.Pull> = []
+    detail: github.Detail = github.Detail {}
+    events: Vec<github.Event> = []
+    checks: Vec<github.Check> = []
+    board: Board = Board {}
+}
+
+pub struct App {
+    dark: bool = true
+    /// The GitHub account, as GitHub spells it; "" until one was found.
+    me: str = ""
+    typed: str = ""
+    step: Step = .Rest
+    /// `step` was sent and has no answer yet.
+    sent: bool = false
+    look: Look = Look {}
+    board: Option<Board> = .None
+    seen_ns: i64 = 0
+    /// When a look last started, whatever came of it.
+    tried_ns: i64 = 0
+    now_ns: i64 = 0
+    problem: str = ""
+    /// `me` changed and is not on disk yet.
+    unsaved: bool = false
+    /// The page to open in the browser, "" for none.
+    visit: str = ""
+}
+
+pub fn repo() -> str { REPOS[0].clone() }
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) { screen(s, mut v) }
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Typed { text } => s.typed = text.clone()
+            .Refresh => start(mut s)
+            .Visit { path } => s.visit = path.clone()
+        }
+    }
+}
+
+// ---- Asking GitHub ----
+
+/// Starts a look, unless one is under way.
+pub fn start(mut s: App) {
+    if !(s.step is .Rest) { return }
+    s.problem = ""
+    s.tried_ns = s.now_ns
+    s.look = Look {}
+    let name = s.typed.trim()
+    if name.is_empty() {
+        if !s.me.is_empty() { s.me = ""; s.unsaved = true }
+        s.step = .Pulls { page: 1 }
+    } else if !github.valid_name(name) { s.problem = "A GitHub username has only letters, numbers and hyphens." }
+    else if std.text.eq_ignore_ascii_case(name, s.me) { s.step = .Pulls { page: 1 } }
+    else { s.step = .Who }
+}
+
+/// True when the screen is old enough to look again.
+pub fn stale(s: App) -> bool { s.step is .Rest && s.now_ns - s.tried_ns > STALE_NS }
+
+/// The address of the current question on api.github.com, "" when there is none.
+pub fn path(s: App) -> str {
+    let at = "/repos/${repo()}"
+    match s.step {
+        .Rest => ""
+        .Who => "/users/${s.typed.trim()}"
+        .Pulls { page } => "${at}/pulls?state=all&per_page=100&page=${page}"
+        .Issues { page } => "${at}/issues?state=open&per_page=100&page=${page}"
+        .Detail { at: i } => "${at}/pulls/${s.look.open[i].number}"
+        .Events { at: i, page } => "${at}/issues/${s.look.open[i].number}/timeline?per_page=100&page=${page}"
+        .Checks { at: i } => "${at}/commits/${s.look.open[i].head.sha}/check-runs?per_page=100"
+        .Runs { at: i } => "${at}/actions/runs?per_page=100&head_sha=${s.look.open[i].head.sha}"
+    }
+}
+
+/// Takes GitHub's answer in. `status` is 0 when it was not reached; `reset_s` is when the hourly
+/// limit starts over, if it ran out.
+pub fn answered(mut s: App, status: i32, body: [u8], reset_s: i64) {
+    s.sent = false
+    if status != 200i32 {
+        s.problem = if status == 0i32 { "GitHub could not be reached. Check your internet connection." }
+            else if status == 404i32 && s.step is .Who { "There is no GitHub account called ${s.typed.trim()}." }
+            else if status == 429i32 || status == 403i32 { limited(s, reset_s) }
+            else { "GitHub answered with an error (${status}). Try again in a few minutes." }
+        s.step = .Rest
+        return
+    }
+    if (try take(mut s, body)) is .Err(_) {
+        s.problem = "GitHub's answer could not be read."
+        s.step = .Rest
+    }
+}
+
+priv fn limited(s: App, reset_s: i64) -> str {
+    let left = reset_s - s.now_ns / 1000000000
+    let when = if reset_s > 0 && left > 0 { "in ${github.count((left / 60 + 1).to_u64(), "minute")}" } else { "in a few minutes" }
+    "GitHub limits how often it can be asked without an account. Try again ${when}."
+}
+
+/// Reads the answer to the current question and moves to the next one.
+priv fn take(mut s: App, body: [u8]) fails { std.json.Bad } {
+    match s.step {
+        .Rest => {}
+        .Who => {
+            let who = std.json.decode_bytes<github.User>(body)?
+            s.me = who.login.clone()
+            s.typed = who.login.clone()
+            s.unsaved = true
+            // The old board shows someone else's work.
+            s.board = .None
+            s.step = .Pulls { page: 1 }
+        }
+        .Pulls { page } => {
+            let got = std.json.decode_bytes<Vec<github.Pull>>(body)?
+            let full = got.len() == 100
+            for p in got { if p.state == "open" && github.is_by(p, s.me) { s.look.open.push(p.clone()) } }
+            s.look.pulls.append_move(move got)
+            s.step = if full { .Pulls { page: page + 1 } } else { .Issues { page: 1 } }
+        }
+        .Issues { page } => {
+            let got = std.json.decode_bytes<Vec<github.Issue>>(body)?
+            let full = got.len() == 100
+            s.look.issues.append_move(move got)
+            if full { s.step = .Issues { page: page + 1 } } else { next(mut s, 0) }
+        }
+        .Detail { at } => {
+            s.look.detail = std.json.decode_bytes<github.Detail>(body)?
+            s.look.events = []
+            s.step = .Events { at, page: 1 }
+        }
+        .Events { at, page } => {
+            let got = std.json.decode_bytes<Vec<github.Event>>(body)?
+            let full = got.len() == 100
+            s.look.events.append_move(move got)
+            s.step = if full { .Events { at, page: page + 1 } } else { .Checks { at } }
+        }
+        .Checks { at } => {
+            let got = std.json.decode_bytes<github.Checks>(body)?
+            s.look.checks = got.check_runs.clone()
+            s.step = .Runs { at }
+        }
+        .Runs { at } => {
+            let got = std.json.decode_bytes<github.Runs>(body)?
+            let standing = github.standing(s.me, s.look.detail, s.look.events, s.look.checks, got.workflow_runs)
+            s.look.board.mine.push(Mine { pull: s.look.open[at].clone(), standing: move standing })
+            next(mut s, at + 1)
+        }
+    }
+}
+
+/// Goes on to the person's open pull request `at`, or ends the look when there are no more.
+priv fn next(mut s: App, at: u64) {
+    if at < s.look.open.len() { s.step = .Detail { at }; return }
+    let look = std.mem.replace(mut s.look, Look {})
+    let board = Board { leads: github.leads(look.issues, look.pulls, repo()) }
+    // What needs the person comes first.
+    for m in look.board.mine { if m.standing.turn is .Yours { board.mine.push(m.clone()) } }
+    for m in look.board.mine { if m.standing.turn is .Theirs { board.mine.push(m.clone()) } }
+    for p in look.pulls { if p.state != "open" && github.is_by(p, s.me) { board.over.push(p.clone()) } }
+    s.board = .Some(move board)
+    s.seen_ns = s.now_ns
+    s.step = .Rest
+}
+
+// ---- The screen ----
+
+priv fn screen(s: App, mut v: ui.View<Msg>) {
+    let c = kit.ink(s.dark)
+    v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
+    v.key(.Enter, ui.Mods {}, .Refresh)
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(c.bg) }) }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 40.0, right: 24.0, bottom: 40.0 } }) }) { mut v =>
+            v.col("w", ui.Box { w: .Fill, gap: 18.0 }) { mut v =>
+                head(mut v, s, c)
+                match s.board {
+                    .Some(b) => { mine(mut v, s, b, c); leads(mut v, s, b, c) }
+                    .None => if !(s.step is .Rest) { kit.say(mut v, "wait", "Asking GitHub…", kit.font(15.0), c.muted) }
+                }
+            }
+        }
+    }
+}
+
+priv fn head(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
+    v.col("head", ui.Box { gap: 12.0 }) { mut v =>
+        v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+            kit.say(mut v, "name", "MemeHelp", kit.bold(26.0), c.ink)
+            kit.say(mut v, "repo", "Helping ${repo()}", kit.font(14.0), c.muted)
+        }
+        v.row("who", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            kit.input(mut v, c, "name", "Your GitHub username", s.typed, .Fixed { pt: 260.0 }, { move text => Msg.Typed { text: move text } })
+            kit.button(mut v, c, "go", if s.step is .Rest { "Refresh" } else { "Asking…" }, Msg.Refresh)
+            if s.board.is_some() { kit.say(mut v, "when", "Updated ${age(s.seen_ns, s.now_ns)}", kit.font(13.0), c.muted) }
+        }
+        if !s.problem.is_empty() { kit.para(mut v, "problem", s.problem, kit.bold(14.0), c.alert) }
+    }
+}
+
+priv fn age(then_ns: i64, now_ns: i64) -> str {
+    let mins = if now_ns > then_ns { ((now_ns - then_ns) / 60000000000).to_u64() } else { 0u64 }
+    if mins == 0 { "just now" } else { "${github.count(mins, "minute")} ago" }
+}
+
+priv fn mine(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink) {
+    kit.card(mut v, c, "mine", "How my help is going", "Changes you proposed. GitHub calls them pull requests, or PRs.") { mut v =>
+        if s.me.is_empty() { kit.para(mut v, "who", "Type your GitHub username above to see yours. No password is needed.", kit.font(15.0), c.ink) }
+        else if b.mine.is_empty() && b.over.is_empty() { kit.para(mut v, "none", "You have not proposed a change here yet. Pick something below to start.", kit.font(15.0), c.ink) }
+        for m in b.mine {
+            let yours = m.standing.turn is .Yours
+            row(mut v, c, "p${m.pull.number}", "#${m.pull.number}  ${m.pull.title}", "pull/${m.pull.number}", c.ink) { mut v =>
+                kit.tag(mut v, "turn", if yours { "Your turn" } else { "Waiting on them" }, if yours { c.alert } else { c.accent })
+                kit.para(mut v, "next", m.standing.next, kit.font(14.0), c.ink)
+                kit.para(mut v, "facts", "${m.standing.checks} · opened ${github.ago(m.pull.created_at, s.now_ns)}", kit.font(13.0), c.muted)
+            }
+        }
+        for p in b.over {
+            row(mut v, c, "p${p.number}", "#${p.number}  ${p.title}", "pull/${p.number}", c.muted) { mut v =>
+                match p.merged_at {
+                    .Some(at) => kit.para(mut v, "facts", "Merged ${github.ago(at, s.now_ns)}. Your change is in the project.", kit.font(13.0), c.muted)
+                    .None => kit.para(mut v, "facts", "Closed without being merged.", kit.font(13.0), c.muted)
+                }
+            }
+        }
+    }
+}
+
+priv fn leads(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink) {
+    let free: u64 = 0
+    for l in b.leads { if l.open() { free += 1 } }
+    kit.card(mut v, c, "leads", "Where I can help", "Problems and questions people reported. ${free} of ${b.leads.len()} have no pull request yet.") { mut v =>
+        if b.leads.is_empty() { kit.para(mut v, "none", "No open issues right now.", kit.font(15.0), c.ink) }
+        for l in b.leads {
+            if l.open() { row(mut v, c, "i${l.issue.number}", "#${l.issue.number}  ${l.issue.title}", "issues/${l.issue.number}", c.ink) { mut v => kit.para(mut v, "facts", facts(l, s.now_ns), kit.font(13.0), c.muted) } }
+        }
+        if free < b.leads.len() { kit.say(mut v, "taken", "Someone is already on these", kit.bold(14.0), c.muted) }
+        for l in b.leads {
+            if !l.open() { row(mut v, c, "i${l.issue.number}", "#${l.issue.number}  ${l.issue.title}", "issues/${l.issue.number}", c.muted) { mut v => kit.para(mut v, "facts", facts(l, s.now_ns), kit.font(13.0), c.muted) } }
+        }
+    }
+}
+
+/// What to know about an issue before opening it.
+priv fn facts(l: github.Lead, now_ns: i64) -> str {
+    let parts: Vec<str> = []
+    if !l.pulls.is_empty() { parts.push("Named in PR ${std.text.join(["#${n}" for n in l.pulls], ", ")}") }
+    if !l.taken_by.is_empty() { parts.push("Assigned to ${l.taken_by}") }
+    if l.open() && l.issue.comments > 0 { parts.push("${github.count(l.issue.comments, "comment")}: read first, someone may be on it") }
+    let who = github.login(l.issue.user)
+    parts.push("Opened ${github.ago(l.issue.created_at, now_ns)}${if who.is_empty() { "" } else { " by ${who}" }}")
+    std.text.join(parts, " · ")
+}
+
+/// A title with what to know under it, and the button that opens it on GitHub.
+@inline
+priv fn row(mut v: ui.View<Msg>, c: kit.Ink, key: str, title: str, path: str, color: ui.Color, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { gap: 14.0 }) { mut v =>
+        v.col("what", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            kit.para(mut v, "title", title, kit.bold(15.0), color)
+            body(mut v)
+        }
+        kit.quiet(mut v, c, "open", "Open", Msg.Visit { path: path.clone() })
+    }
+}

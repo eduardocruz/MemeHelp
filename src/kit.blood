@@ -1,0 +1,71 @@
+/// What the screen is drawn with.
+namespace kit
+
+@derive(Copy)
+pub struct Ink {
+    bg: ui.Color
+    panel: ui.Color
+    ink: ui.Color
+    muted: ui.Color
+    line: ui.Color
+    accent: ui.Color
+    on_accent: ui.Color
+    soft: ui.Color
+    alert: ui.Color
+}
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn ink(dark: bool) -> Ink {
+    if dark {
+        Ink { bg: rgb(0x131417), panel: rgb(0x1c1e22), ink: rgb(0xeceef2), muted: rgb(0x979ca6), line: rgb(0x2c2f36), accent: rgb(0x8ab4f8), on_accent: rgb(0x10203a), soft: rgb(0x22304a), alert: rgb(0xf0b35a) }
+    } else {
+        Ink { bg: rgb(0xf5f6f8), panel: rgb(0xffffff), ink: rgb(0x1b1d22), muted: rgb(0x626873), line: rgb(0xe0e3e9), accent: rgb(0x1f5fbf), on_accent: rgb(0xffffff), soft: rgb(0xe3ecfa), alert: rgb(0x9a5b00) }
+    }
+}
+
+pub fn font(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_REGULAR) }
+pub fn bold(pt: f32) -> ui.Font { ui.Font.sized(pt, ui.FACE_SEMIBOLD) }
+
+pub fn say<M: std.Clone>(mut v: ui.View<M>, key: str, text: str, f: ui.Font, color: ui.Color) {
+    v.text(key, text, v.style(ui.Style { font: f, color: .Some(color) }))
+}
+
+/// Text that wraps to the width it is given.
+pub fn para<M: std.Clone>(mut v: ui.View<M>, key: str, text: str, f: ui.Font, color: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: f, color: .Some(color) }))
+}
+
+pub fn button<M: std.Clone>(mut v: ui.View<M>, c: Ink, key: str, label: str, msg: M) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(14.0, 7.0), radius: 8.0, font: font(15.0), bg: .Some(c.accent), hover_bg: .Some(c.accent.with_alpha(0.88)), color: .Some(c.on_accent) })
+    v.button_box(key, label, .Hug, .Fixed { pt: 36.0 }, style, msg.clone())
+}
+
+/// The smaller button beside a row.
+pub fn quiet<M: std.Clone>(mut v: ui.View<M>, c: Ink, key: str, label: str, msg: M) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0), radius: 7.0, border_w: 1.0, border: .Some(c.line), font: font(13.0), bg: .Some(c.panel), hover_bg: .Some(c.soft), color: .Some(c.accent) })
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, style, msg.clone())
+}
+
+/// A word in a pill.
+pub fn tag<M: std.Clone>(mut v: ui.View<M>, key: str, text: str, color: ui.Color) {
+    let style = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(color), pad: ui.Insets.xy(9.0, 2.0) })
+    v.row(key, ui.Box { w: .Hug, style }) { mut v => say(mut v, "t", text, bold(12.0), color) }
+}
+
+@inline
+pub fn card<M: std.Clone>(mut v: ui.View<M>, c: Ink, key: str, title: str, about: str, body: |mut ui.View<M>| -> ()) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(20.0, 18.0), radius: 12.0, border_w: 1.0, border: .Some(c.line), bg: .Some(c.panel) })
+    v.col(key, ui.Box { style, gap: 14.0 }) { mut v =>
+        v.col("head", ui.Box { gap: 3.0 }) { mut v =>
+            say(mut v, "title", title, bold(18.0), c.ink)
+            para(mut v, "about", about, font(14.0), c.muted)
+        }
+        body(mut v)
+    }
+}
+
+pub fn input<M: std.Clone>(mut v: ui.View<M>, c: Ink, key: str, hint: str, value: str, w: ui.Sizing, typed: |move str| -> M) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(9.0, 7.0), radius: 8.0, border_w: 1.0, border: .Some(c.line), bg: .Some(c.panel), color: .Some(if value.is_empty() { c.muted } else { c.ink }), caret_ink: .Some(c.ink), font: font(15.0) })
+    v.field(key, hint, value, ui.FieldSpec { w, h: .Fixed { pt: 36.0 }, style }, { move text => typed(move text) })
+}

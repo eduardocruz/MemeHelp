@@ -1,0 +1,87 @@
+/// The window, the network, the settings file and the browser: everything outside the app itself.
+namespace app
+
+/// The macOS calls; see native/bridge.m.
+pub extern service Native {
+    fn fetch(path: [u8]) -> i32 = "mh_fetch"
+    fn fetch_state() -> i32 = "mh_fetch_state"
+    fn fetch_status() -> i32 = "mh_fetch_status"
+    fn fetch_reset() -> i64 = "mh_fetch_reset"
+    fn fetch_len() -> u64 = "mh_fetch_len"
+    fn fetch_take(mut out: [u8]) -> u64 = "mh_fetch_take"
+    fn is_dark() -> i32 = "mh_is_dark"
+}
+
+@derive(std.Json) pub struct Settings { user: str }
+
+/// Settings are in `$MEMEHELP_DIR`, or where macOS keeps an app's files.
+pub fn main() {
+    provide { std.sys.Host, ui.WindowHost, Native, ui.desktop.Host.Live } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        run(std.sys.Env.var("MEMEHELP_DIR") ?? "${home}/Library/Application Support/MemeHelp")
+    }
+}
+
+pub fn run(dir: str) needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, ui.desktop.Host } {
+    let s = App { dark: Native.is_dark() != 0i32, me: saved(dir), now_ns: std.time.wall_ns() }
+    s.typed = s.me.clone()
+    let sh = ui.Window.open(860.0, 860.0, "MemeHelp", theme(s.dark), ui.SurfaceMode.Standard { min_w_pt: 520.0, min_h_pt: 420.0 })
+    if !sh.is_open() { return }
+    let quiet = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let events = std.buf.filled<ui.engine.HostEvent>(16, quiet)
+    let w = ui.Scene.open<Msg>(1024, 860.0, 860.0)
+    start(mut s)
+    loop {
+        let wait: u64 = if s.step is .Rest { 500 } else { 50 }
+        let open = { let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64); sh.poll_inputs(wait, mut into, mut w, mut s, ui.OutlineText { advance: 8.5 }) }
+        if !open { break }
+        if work(mut s, dir) { w.invalidate() }
+        let dark = Native.is_dark() != 0i32
+        if dark != s.dark { s.dark = dark; let _ = sh.set_theme(theme(dark)); w.invalidate() }
+        let kind = w.step_host(s, mut sh)
+        if !(kind is ui.engine.FrameKind.Idle) { let again = w.wants_frame(); let _ = sh.present(mut w, kind, again) }
+    }
+    sh.close()
+}
+
+priv fn theme(dark: bool) -> ui.tokens.Theme { if dark { .Dark } else { .Light } }
+
+/// Does what the app is waiting for. True when the screen should change.
+pub fn work(mut s: App, dir: str) -> bool needs { Native, std.sys.Fs, std.sys.Clock, ui.desktop.Host } {
+    let now = std.time.wall_ns()
+    // "3 minutes ago" moves on by itself.
+    let changed = now / 60000000000 != s.now_ns / 60000000000
+    s.now_ns = now
+    if !s.visit.is_empty() {
+        let page = "https://github.com/${repo()}/${s.visit}"
+        s.visit = ""
+        if (try ui.desktop.Host.open_url(page)) is .Err(_) { s.problem = "The browser could not be opened. The page is ${page}" }
+        changed = true
+    }
+    if stale(s) { start(mut s); changed = true }
+    if s.sent && Native.fetch_state() == 2i32 {
+        let size = Native.fetch_len()
+        let room = std.buf.filled<u8>(std.num.max(size, 1u64), 0u8)
+        let (status, reset) = (Native.fetch_status(), Native.fetch_reset())
+        let n = { let out: [u8] = std.buf.slice_mut<u8>(mut room, 0u64, room.len()); Native.fetch_take(mut out) }
+        answered(mut s, status, room.view_of()[0u64..n], reset)
+        changed = true
+    }
+    if !(s.step is .Rest) && !s.sent && Native.fetch(std.bytes.of_str(path(s))) != 0i32 { s.sent = true; changed = true }
+    if s.unsaved {
+        s.unsaved = false
+        if (try save(dir, s.me)) is .Err(_) { s.problem = "Your username could not be saved, so it will be asked for again next time." }
+    }
+    changed
+}
+
+priv fn saved(dir: str) -> str needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "settings.json"))? } catch { _ => return "" }
+    let user = try { std.json.decode<Settings>(text)?.user.clone() } catch { _ => return "" }
+    if github.valid_name(user) { user } else { "" }
+}
+
+priv fn save(dir: str, user: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "settings.json"), std.json.encode(Settings { user: user.clone() }))?
+}

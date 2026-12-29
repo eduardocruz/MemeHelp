@@ -1,0 +1,93 @@
+namespace github
+
+const REPO: str = "example/project"
+
+priv fn pull(number: u64, state: str, body: str) -> Pull {
+    Pull { number, title: "A change", state: state.clone(), created_at: "2026-01-01T00:00:00Z", head: Head { sha: "abc" }, body: .Some(body.clone()), user: .Some(User { login: "ana" }) }
+}
+priv fn issue(number: u64) -> Issue { Issue { number, title: "A problem", created_at: "2026-01-01T00:00:00Z", comments: 0 } }
+priv fn talk(what: str, who: str, state: str, at: str) -> Event {
+    Event { event: .Some(what.clone()), user: .Some(User { login: who.clone() }), state: .Some(state.clone()), created_at: .Some("2026-01-${at}T00:00:00Z") }
+}
+priv fn push(at: str) -> Event { Event { event: .Some("committed"), committer: .Some(Stamp { date: "2026-01-${at}T00:00:00Z" }) } }
+priv fn done(end: str) -> Check { Check { status: .Some("completed"), conclusion: .Some(end.clone()) } }
+priv fn stands(events: Vec<Event>) -> Standing { standing("ana", Detail { mergeable: .Some(true) }, events, [], []) }
+
+test "an issue is named by number, project or address" {
+    assert names("Fixes #2.", REPO, 2)
+    assert names("(#2)", REPO, 2)
+    assert names("see example/project#2", REPO, 2)
+    assert names("https://github.com/example/project/issues/2", REPO, 2)
+    assert !names("Fixes #21", REPO, 2)
+    assert !names("https://github.com/example/project/issues/21", REPO, 2)
+    assert !names("example/other#2", REPO, 2)
+    assert !names("é#", REPO, 2)
+    assert names("first example/other#2, then #2", REPO, 2)
+    assert !names("", REPO, 2)
+}
+
+test "issues nobody is on come first, and pull requests are not issues" {
+    let mark = Issue { pull_request: .Some(Mark {}), ..issue(9) }
+    let given = Issue { assignees: .Some([User { login: "bo" }]), ..issue(4) }
+    let all = leads([issue(1), issue(2), issue(3), given, mark], [pull(7, "open", "Fixes #1"), pull(8, "closed", "Fixes #3"), pull(6, "open", "Like #1")], REPO)
+    assert all.len() == 4
+    assert all[0].issue.number == 2 && all[1].issue.number == 3
+    assert all[0].open() && all[1].open() && !all[2].open() && !all[3].open()
+    assert all[2].pulls == [6u64, 7u64]
+    assert all[3].taken_by == "bo"
+}
+
+test "a new pull request waits for the project" {
+    let s = stands([push("01")])
+    assert s.turn is .Theirs && s.next == "Waiting for a first review."
+}
+
+test "bots and the author's own messages are not a review" {
+    let s = stands([push("01"), talk("reviewed", "helper[bot]", "commented", "02"), talk("reviewed", "Ana", "commented", "03")])
+    assert s.turn is .Theirs && s.next == "Waiting for a first review."
+}
+
+test "a message after the last change is the author's turn until answered" {
+    let asked: Vec<Event> = [push("01"), talk("commented", "bo", "", "02")]
+    assert stands(asked).turn is .Yours
+    asked.push(talk("commented", "ana", "", "03"))
+    assert stands(asked).turn is .Theirs
+}
+
+test "asked for changes, then pushed: the reviewer looks again" {
+    let all: Vec<Event> = [push("01"), talk("reviewed", "bo", "changes_requested", "02")]
+    assert stands(all).turn is .Yours && stands(all).next == "bo asked for changes."
+    all.push(push("03"))
+    assert stands(all).turn is .Theirs && stands(all).next == "You answered. bo has to look again."
+    all.push(talk("reviewed", "bo", "approved", "04"))
+    assert stands(all).turn is .Theirs && stands(all).next == "Approved by bo. A maintainer has to merge it."
+}
+
+test "checks: failing is yours, held back is theirs, conflicts come first" {
+    let held = standing("ana", Detail {}, [push("01")], [done("success")], [done("action_required"), done("action_required")])
+    assert held.turn is .Theirs && held.checks == "1 check passed · 2 groups of checks not started"
+    assert held.next.starts_with("A maintainer has to allow")
+    let failed = standing("ana", Detail {}, [push("01")], [done("success"), done("failure"), Check { status: .Some("queued") }], [])
+    assert failed.turn is .Yours && failed.checks == "1 check failed · 1 check passed · 1 check running"
+    let clash = standing("ana", Detail { mergeable: .Some(false) }, [push("01")], [done("failure")], [])
+    assert clash.turn is .Yours && clash.next.starts_with("It conflicts")
+    assert standing("ana", Detail { draft: .Some(true) }, [], [], []).turn is .Yours
+}
+
+test "GitHub's answers are read, with what it leaves out or adds" {
+    let text = "[{\"number\":5,\"title\":\"T \\u00e9\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"head\":{\"sha\":\"s\",\"x\":[1,{}]},\"body\":null,\"user\":null,\"merged_at\":null,\"extra\":{\"a\":1.5}}]"
+    let got = try { std.json.decode<Vec<Pull>>(text)? } catch { _ => [] }
+    assert got.len() == 1 && got[0].title == "T é" && got[0].body.is_none() && !is_by(got[0], "ana") && !is_by(got[0], "")
+}
+
+test "names that could not be accounts are refused" {
+    assert valid_name("a-b9") && !valid_name("") && !valid_name("a/b") && !valid_name("a b") && !valid_name("é")
+}
+
+test "ages in words" {
+    let at = try { std.time.parse_rfc3339("2026-01-03T00:00:00Z")?.ns } catch { _ => 0i64 }
+    assert ago("2026-01-01T00:00:00Z", at) == "2 days ago"
+    assert ago("2026-01-02T23:00:00Z", at) == "1 hour ago"
+    assert ago("2026-01-03T00:00:00Z", at) == "just now"
+    assert ago("nonsense", at) == ""
+}
