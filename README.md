@@ -13,7 +13,7 @@ MemeHelp is unofficial. It is not affiliated with or endorsed by 6529.
 
 ## What it does with your data
 
-You type your GitHub username. There is no password, and the app only reads what is already public. It talks to `api.github.com` and nothing else. Your username is saved on your Mac, in `~/Library/Application Support/MemeHelp/settings.json`.
+The app asks for your GitHub username once, the first time you open it. There is no password, and the app only reads what is already public. It talks to `api.github.com` and nothing else. Your username is saved on your Mac, in `~/Library/Application Support/MemeHelp/settings.json`.
 
 Without an account GitHub answers 60 questions an hour. One look takes 2, plus 4 for each pull request you have open. The app looks again every 30 minutes, or when you press Refresh.
 

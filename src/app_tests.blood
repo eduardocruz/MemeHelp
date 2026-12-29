@@ -3,7 +3,7 @@ namespace app
 const NOW: i64 = 1767571200000000000
 
 priv fn asking(name: str) -> App {
-    let s = App { typed: name.clone(), now_ns: NOW }
+    let s = App { asking: !name.is_empty(), typed: name.clone(), now_ns: NOW }
     start(mut s)
     s
 }
@@ -17,7 +17,7 @@ test "a whole look, one question after the other" {
     let s = asking(" ana ")
     assert path(s) == "/users/ana"
     says(mut s, "{\"login\":\"Ana\",\"id\":1}")
-    assert s.me == "Ana" && s.typed == "Ana" && s.unsaved
+    assert s.me == "Ana" && s.unsaved && !s.asking
     assert path(s).ends_with("/pulls?state=all&per_page=100&page=1")
     says(mut s, PULLS)
     assert path(s).ends_with("/issues?state=open&per_page=100&page=1")
@@ -66,7 +66,7 @@ test "a failed look keeps the last one and says why" {
 test "usernames that don't exist or can't" {
     let s = asking("nobody-here")
     answered(mut s, 404i32, [], 0)
-    assert s.problem == "There is no GitHub account called nobody-here." && s.me == ""
+    assert s.problem == "There is no GitHub account called nobody-here." && s.me == "" && s.asking
     let bad = asking("a/b")
     assert bad.step is .Rest && !bad.problem.is_empty()
 }
@@ -80,4 +80,28 @@ test "it looks again by itself, but not while looking or right after a failure" 
     start(mut s)
     answered(mut s, 0i32, [], 0)
     assert !stale(s)
+}
+
+test "the username is asked for once, and changing it can be called off" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    start(mut s)
+    assert path(s).contains("/pulls?")
+    says(mut s, "[]"); says(mut s, "[]")
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(Msg.Change, mut cmds)
+    s.now_ns += STALE_NS + 1
+    assert s.asking && !stale(s)
+    s.typed = ""
+    s.on(Msg.Refresh, mut cmds)
+    assert s.asking && s.step is .Rest && s.problem == "Type your GitHub username."
+    s.typed = "bo"
+    s.on(Msg.Leave, mut cmds)
+    assert !s.asking && s.me == "Ana" && s.board.is_some() && !s.unsaved && s.problem == ""
+}
+
+test "skipping the username still shows the issues" {
+    let s = App { asking: true, now_ns: NOW }
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(Msg.Leave, mut cmds)
+    assert !s.asking && path(s).contains("/pulls?")
 }

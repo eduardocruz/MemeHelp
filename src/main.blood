@@ -25,12 +25,13 @@ pub fn main() {
 pub fn run(dir: str) needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, ui.desktop.Host } {
     let s = App { dark: Native.is_dark() != 0i32, me: saved(dir), now_ns: std.time.wall_ns() }
     s.typed = s.me.clone()
+    s.asking = s.me.is_empty()
     let sh = ui.Window.open(860.0, 860.0, "MemeHelp", theme(s.dark), ui.SurfaceMode.Standard { min_w_pt: 520.0, min_h_pt: 420.0 })
     if !sh.is_open() { return }
     let quiet = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events = std.buf.filled<ui.engine.HostEvent>(16, quiet)
     let w = ui.Scene.open<Msg>(1024, 860.0, 860.0)
-    start(mut s)
+    if !s.asking { start(mut s) }
     loop {
         let wait: u64 = if s.step is .Rest { 500 } else { 50 }
         let open = { let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64); sh.poll_inputs(wait, mut into, mut w, mut s, ui.OutlineText { advance: 8.5 }) }

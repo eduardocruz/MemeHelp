@@ -1,5 +1,5 @@
 #!/bin/sh
-# Opens the app's real window for 18 seconds and uses it like a new person would: a username that
+# Opens the app's real window for 15 seconds and uses it like a new person would: a username that
 # doesn't exist, then a real one. Asks GitHub for real. MEMEHELP_OPEN=1 also opens the first row in
 # the browser. usage: tests/window.sh <GitHub username> <picture folder>
 set -e
