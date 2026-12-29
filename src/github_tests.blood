@@ -91,3 +91,14 @@ test "ages in words" {
     assert ago("2026-01-03T00:00:00Z", at) == "just now"
     assert ago("nonsense", at) == ""
 }
+
+test "the button opens the message or the check it is about" {
+    let ask = Event { html_url: .Some("https://github.com/example/project/pull/7#issuecomment-1"), ..talk("commented", "bo", "", "02") }
+    let s = stands([push("01"), ask, talk("commented", "bot[bot]", "", "03")])
+    assert s.action == "Read the reply" && s.link.ends_with("#issuecomment-1")
+    let broke = Check { html_url: .Some("https://github.com/example/project/runs/5"), ..done("failure") }
+    let f = standing("ana", Detail {}, [push("01")], [done("success"), broke, done("failure")], [])
+    assert f.action == "See the failed check" && f.link.ends_with("/runs/5") && f.stop is .Checks
+    let calm = stands([push("01")])
+    assert calm.action == "Open" && calm.link == "" && calm.stop is .Review
+}

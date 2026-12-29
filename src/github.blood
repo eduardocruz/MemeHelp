@@ -47,13 +47,17 @@ pub struct Event {
     created_at: Option<str> = .None
     submitted_at: Option<str> = .None
     committer: Option<Stamp> = .None
+    html_url: Option<str> = .None
 }
 
-@derive(std.Json) pub struct Check { status: Option<str> = .None, conclusion: Option<str> = .None }
+@derive(std.Json) pub struct Check { status: Option<str> = .None, conclusion: Option<str> = .None, html_url: Option<str> = .None }
 @derive(std.Json) pub struct Checks { check_runs: Vec<Check> }
 @derive(std.Json) pub struct Runs { workflow_runs: Vec<Check> }
 
 @derive(Eq, Copy) pub enum Turn { Yours, Theirs }
+
+/// How far a change has come: the stops drawn on its card.
+@derive(Eq, Copy) pub enum Stop { Checks, Review, Merged }
 
 /// Where one of the person's open pull requests stands.
 pub struct Standing {
@@ -62,6 +66,10 @@ pub struct Standing {
     next: str
     /// The automatic checks, in a sentence.
     checks: str
+    stop: Stop
+    /// What the button says, and the page on github.com it opens; "" for the pull request itself.
+    action: str
+    link: str
 }
 
 /// An open issue and the open pull requests that name it.
@@ -132,6 +140,7 @@ pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>,
     let mine = ""
     let asked = ""
     let asked_by = ""
+    let asked_at = ""
     let wants_change = ""
     let approved_by = ""
     let seen = false
@@ -155,14 +164,15 @@ pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>,
         }
         if what == "reviewed" && verdict == "dismissed" { if approved_by == who { approved_by = "" }; continue }
         if what == "reviewed" && verdict == "changes_requested" { wants_change = who.clone(); if approved_by == who { approved_by = "" } }
-        if !(std.text.cmp(when, asked) is .Less) { asked = when.clone(); asked_by = who.clone() }
+        if !(std.text.cmp(when, asked) is .Less) { asked = when.clone(); asked_by = who.clone(); asked_at = e.html_url ?? "" }
     }
     let waiting = !asked_by.is_empty() && std.text.cmp(asked, mine) is .Greater
 
     let (passed, failed, going): (u64, u64, u64) = (0, 0, 0)
+    let broke = ""
     for c in checks {
         match c.conclusion {
-            .Some(end) => if end == "failure" || end == "timed_out" { failed += 1 } else if end == "success" { passed += 1 }
+            .Some(end) => if end == "failure" || end == "timed_out" { if failed == 0 { broke = c.html_url ?? "" }; failed += 1 } else if end == "success" { passed += 1 }
             .None => going += 1
         }
     }
@@ -175,18 +185,20 @@ pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>,
     if held > 0 { parts.push("${count(held, "group")} of checks not started") }
     let line = if parts.is_empty() { "No automatic checks yet" } else { std.text.join(parts, " · ") }
 
-    let (turn, next) =
-        if detail.mergeable == .Some(false) { (Turn.Yours, "It conflicts with newer changes in the project. Update your branch.") }
-        else if failed > 0 { (Turn.Yours, "An automatic check failed. Open it to see what broke.") }
-        else if waiting && wants_change == asked_by { (Turn.Yours, "${asked_by} asked for changes.") }
-        else if waiting { (Turn.Yours, "${asked_by} wrote to you after your last change. Read it and answer.") }
-        else if detail.draft == .Some(true) { (Turn.Yours, "It is still a draft. Mark it as ready when you want a review.") }
-        else if !wants_change.is_empty() { (Turn.Theirs, "You answered. ${wants_change} has to look again.") }
-        else if !approved_by.is_empty() { (Turn.Theirs, "Approved by ${approved_by}. A maintainer has to merge it.") }
-        else if held > 0 { (Turn.Theirs, "A maintainer has to allow the automatic checks to run, then review it.") }
-        else if seen { (Turn.Theirs, "You answered the last message. Waiting for a review.") }
-        else { (Turn.Theirs, "Waiting for a first review.") }
-    Standing { turn, next: move next, checks: move line }
+    let see = "Open"
+    let (turn, next, action, link) =
+        if detail.mergeable == .Some(false) { (Turn.Yours, "It conflicts with newer changes in the project. Update your branch.", "See the conflict", "") }
+        else if failed > 0 { (Turn.Yours, "An automatic check failed. Open it to see what broke.", "See the failed check", broke.clone()) }
+        else if waiting && wants_change == asked_by { (Turn.Yours, "${asked_by} asked for changes.", "Read the request", asked_at.clone()) }
+        else if waiting { (Turn.Yours, "${asked_by} wrote to you after your last change. Read it and answer.", "Read the reply", asked_at.clone()) }
+        else if detail.draft == .Some(true) { (Turn.Yours, "It is still a draft. Mark it as ready when you want a review.", "Open the draft", "") }
+        else if !wants_change.is_empty() { (Turn.Theirs, "You answered. ${wants_change} has to look again.", see, "") }
+        else if !approved_by.is_empty() { (Turn.Theirs, "Approved by ${approved_by}. A maintainer has to merge it.", see, "") }
+        else if held > 0 { (Turn.Theirs, "A maintainer has to allow the automatic checks to run, then review it.", see, "") }
+        else if seen { (Turn.Theirs, "You answered the last message. Waiting for a review.", see, "") }
+        else { (Turn.Theirs, "Waiting for a first review.", see, "") }
+    let stop = if failed > 0 || going > 0 || held > 0 { Stop.Checks } else { Stop.Review }
+    Standing { turn, next: move next, checks: move line, stop, action: move action, link: move link }
 }
 
 pub fn count(n: u64, what: str) -> str { if n == 1 { "1 ${what}" } else { "${n} ${what}s" } }

@@ -1,0 +1,12 @@
+namespace light
+
+test "every light has enough coverage to be drawn on macOS and Windows" {
+    let b: Vec<ui.engine.TriInst> = []
+    sky(mut b, 1120.0, 800.0, 3.0)
+    glow(mut b, 0.0, 0.0, 40.0, CYAN, 0.5)
+    spark(mut b, 0.0, 0.0, 4.0, PINK, 1.0)
+    assert b.len() > 1000
+    for t in b {
+        for k in [t.ink_a, t.ink_b, t.ink_c] { assert std.simd.f16x4.lane(k, 3).to_f32() > 0.003 }
+    }
+}

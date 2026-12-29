@@ -18,4 +18,4 @@ chmod +x "$pkg/build.sh"
 settings="$(mktemp -d)"
 MEMEHELP_USER="$user" MEMEHELP_DIR="$settings" MEMEHELP_OUT="$out" build/window-test
 saved="$(cat "$settings/settings.json")"; rm -rf "$settings"
-[ "$(echo "$saved" | tr A-Z a-z)" = "$(echo "{\"user\":\"$user\"}" | tr A-Z a-z)" ] && echo "ok   the username was found and saved" || { echo "FAIL saved: $saved"; exit 1; }
+echo "$saved" | grep -qi "\"user\": *\"$user\"" && echo "ok   the username was found and saved" || { echo "FAIL saved: $saved"; exit 1; }

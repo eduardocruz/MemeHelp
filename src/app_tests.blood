@@ -83,7 +83,7 @@ test "it looks again by itself, but not while looking or right after a failure" 
 }
 
 test "the username is asked for once, and changing it can be called off" {
-    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some([]) }
     start(mut s)
     assert path(s).contains("/pulls?")
     says(mut s, "[]"); says(mut s, "[]")
@@ -104,4 +104,70 @@ test "skipping the username still shows the issues" {
     let cmds = ui.Cmds.new<Msg>()
     s.on(Msg.Leave, mut cmds)
     assert !s.asking && path(s).contains("/pulls?")
+}
+
+const MERGED: str = r#"[{"number":7,"title":"Mine","state":"closed","created_at":"2026-01-01T00:00:00Z","head":{"sha":"abc"},"user":{"login":"Ana"},"merged_at":"2026-01-03T00:00:00Z"},{"number":6,"title":"Old","state":"closed","created_at":"2026-01-01T00:00:00Z","head":{"sha":"d"},"user":{"login":"Ana"},"merged_at":"2026-01-02T00:00:00Z"}]"#
+priv fn merged_look(mut s: App) { start(mut s); says(mut s, MERGED); says(mut s, "[]") }
+
+test "a merge is celebrated once, and never on the first look" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    merged_look(mut s)
+    let .Some(first) = s.board else { assert false; return }
+    assert first.fresh.is_empty() && s.show.party.is_none() && s.unsaved && first.merged() == 2
+    // The app was closed when #7 was merged.
+    let t = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some([6u64]) }
+    merged_look(mut t)
+    let .Some(b) = t.board else { assert false; return }
+    assert b.fresh == [7u64] && t.show.party.is_some() && t.unsaved && t.known == .Some([7u64, 6u64])
+    let when = t.show.party
+    t.unsaved = false
+    merged_look(mut t)
+    let .Some(again) = t.board else { assert false; return }
+    assert again.is_fresh(7) && t.show.party == when && !t.unsaved
+}
+
+priv fn one(turn: github.Turn) -> Mine {
+    Mine {
+        pull: github.Pull { number: 1, title: "", state: "open", created_at: "", head: github.Head { sha: "" } }
+        standing: github.Standing { turn, next: "", checks: "", stop: .Review, action: "", link: "" }
+    }
+}
+
+test "the summary counts whose turn it is" {
+    let s = App { me: "Ana" }
+    assert summary(s, Board {}).ends_with("Pick an issue to help with.")
+    assert summary(s, Board { mine: [one(.Theirs)] }) == "Nothing needs you right now. 1 change is waiting on them."
+    assert summary(s, Board { mine: [one(.Yours), one(.Theirs), one(.Theirs)] }) == "1 change needs you. 2 changes are waiting on them."
+    assert summary(s, Board { mine: [one(.Yours), one(.Yours)] }) == "2 changes need you."
+    assert summary(App {}, Board {}) == "0 issues with nobody on them yet."
+}
+
+test "a button never leaves the project" {
+    assert within("https://github.com/${repo()}/pull/7#issuecomment-1", "x") == "pull/7#issuecomment-1"
+    assert within("https://github.com/other/place/pull/7", "pull/7") == "pull/7"
+    assert within("https://evil.example/${repo()}/", "pull/7") == "pull/7"
+    assert within("", "pull/7") == "pull/7"
+}
+
+priv fn pass(mut a: Show, n: u64, used: bool, front: bool) { for _ in 0..n { a.tick(0.1, used, front) } }
+
+test "the lights come to rest, wake up again, and hold still when asked" {
+    let a = Show {}
+    a.leave()
+    pass(mut a, 150, false, true)
+    assert !a.busy() && a.pace == 1.0
+    pass(mut a, 100, false, true)
+    assert a.pace == 0.0
+    let d = a.drift
+    pass(mut a, 10, false, true)
+    assert a.drift == d
+    pass(mut a, 10, true, true)
+    assert a.pace == 1.0
+    // Another app is in front.
+    pass(mut a, 30, false, false)
+    assert a.pace == 0.0
+    let still = Show { still: true, pace: 0.0 }
+    still.leave()
+    pass(mut still, 3, true, true)
+    assert still.drift == 0.0 && !still.busy() && still.open() > 100.0
 }

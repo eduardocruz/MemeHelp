@@ -1,4 +1,4 @@
-/// The app's state, what it asks GitHub for and in which order, and its one screen.
+/// The app's state, and what it asks GitHub for and in which order. The screen is in screen.blood.
 namespace app
 
 /// The projects followed. One for now; the screen shows the first.
@@ -27,7 +27,26 @@ pub struct Board {
     mine: Vec<Mine> = []
     /// The person's pull requests that are over, merged or not, newest first.
     over: Vec<github.Pull> = []
+    /// Those of them merged since the app last showed them, which get a celebration.
+    fresh: Vec<u64> = []
     leads: Vec<github.Lead> = []
+}
+
+/// How many of the person's changes are in the project.
+pub fn Board.merged(b: Board) -> u64 {
+    let n: u64 = 0
+    for p in b.over { if p.merged_at.is_some() { n += 1 } }
+    n
+}
+/// How many of the person's open changes wait for the person.
+pub fn Board.yours(b: Board) -> u64 {
+    let n: u64 = 0
+    for m in b.mine { if m.standing.turn is .Yours { n += 1 } }
+    n
+}
+pub fn Board.is_fresh(b: Board, number: u64) -> bool {
+    for n in b.fresh { if n == number { return true } }
+    false
 }
 
 /// The question GitHub is answering.
@@ -47,7 +66,6 @@ pub struct Look {
 }
 
 pub struct App {
-    dark: bool = true
     /// The GitHub account, as GitHub spells it; "" until one was found.
     me: str = ""
     /// The screen asks for the username. Only on the first run, or to change it.
@@ -63,10 +81,60 @@ pub struct App {
     tried_ns: i64 = 0
     now_ns: i64 = 0
     problem: str = ""
-    /// `me` changed and is not on disk yet.
+    /// The merges already shown to this person, "none yet" before the first look.
+    known: Option<Vec<u64>> = .None
+    /// `me` or `known` changed and is not on disk yet.
     unsaved: bool = false
     /// The page to open in the browser, "" for none.
     visit: str = ""
+    show: Show = Show {}
+}
+
+/// Where the animation is. Everything drawn is worked out from these numbers.
+pub struct Show {
+    /// Seconds since the window opened.
+    t: f32 = 0.0
+    /// The clock of what always drifts. It slows down to a stop when nobody is using the app.
+    drift: f32 = 0.0
+    /// The speed of `drift`, 0 to 1.
+    pace: f32 = 1.0
+    /// When to start slowing down.
+    rest_at: f32 = AWAKE
+    /// The Mac's "Reduce motion" setting: everything is shown where it ends.
+    still: bool = false
+    /// When the lights started to form the name.
+    born: f32 = 0.0
+    /// When the name flies up and the cards come in.
+    left: Option<f32> = .None
+    /// When a merge is celebrated.
+    party: Option<f32> = .None
+    /// From where a merge lights up to the middle of the ring that counts it.
+    hop: Option<(f32, f32)> = .None
+}
+
+/// How long the lights keep drifting after the person last did something.
+pub const AWAKE: f32 = 20.0
+/// The least time the name takes to form and be read.
+const HOLD: f32 = 2.4
+
+/// Seconds since `when`, or long ago when nothing may move.
+pub fn Show.since(a: Show, when: f32) -> f32 { if a.still { 1000.0 } else { a.t - when } }
+/// Seconds since the cards came in, below 0 while the name stands.
+pub fn Show.open(a: Show) -> f32 { match a.left { .Some(at) => a.since(at), .None => -1.0 } }
+/// Seconds since the merge was celebrated, or long ago when there is none.
+pub fn Show.cheer(a: Show) -> f32 { match a.party { .Some(at) => a.since(at), .None => 1000.0 } }
+pub fn Show.gather(mut a: Show) { a.born = a.t; a.left = .None }
+/// Lets the name go, once it stood long enough.
+pub fn Show.leave(mut a: Show) { if a.left.is_none() { a.left = .Some(std.f32.max(a.t, a.born + HOLD)) } }
+/// Something other than drifting is going on.
+pub fn Show.busy(a: Show) -> bool { !a.still && (a.t - a.born < 2.6 || (a.open() > -3.0 && a.left.is_some() && a.open() < 3.0) || (a.party.is_some() && a.cheer() < 4.5)) }
+/// Moves on by `dt` seconds. `used` is whether the person did something, `front` whether the window is in use.
+pub fn Show.tick(mut a: Show, dt: f32, used: bool, front: bool) {
+    a.t += dt
+    if used { a.rest_at = a.t + AWAKE }
+    let to: f32 = if a.still { 0.0 } else if a.busy() || (front && a.t < a.rest_at) { 1.0 } else { 0.0 }
+    a.pace = if to > a.pace { std.f32.min(to, a.pace + dt * 2.0) } else { std.f32.max(to, a.pace - dt * 0.6) }
+    a.drift += dt * a.pace
 }
 
 pub fn repo() -> str { REPOS[0].clone() }
@@ -77,12 +145,12 @@ impl ui.App<Msg> for App {
         match msg {
             .Typed { text } => s.typed = text.clone()
             .Refresh => start(mut s)
-            .Change => { s.asking = true; s.typed = s.me.clone(); s.problem = "" }
+            .Change => { s.asking = true; s.typed = s.me.clone(); s.problem = ""; s.show.gather() }
             .Leave => {
                 s.asking = false
                 s.typed = s.me.clone()
                 s.problem = ""
-                if s.board.is_none() { start(mut s) }
+                if s.board.is_none() { start(mut s) } else { s.show.leave() }
             }
             .Visit { path } => s.visit = path.clone()
         }
@@ -133,11 +201,13 @@ pub fn answered(mut s: App, status: i32, body: [u8], reset_s: i64) {
             else if status == 429i32 || status == 403i32 { limited(s, reset_s) }
             else { "GitHub answered with an error (${status}). Try again in a few minutes." }
         s.step = .Rest
+        if !s.asking { s.show.leave() }
         return
     }
     if (try take(mut s, body)) is .Err(_) {
         s.problem = "GitHub's answer could not be read."
         s.step = .Rest
+        if !s.asking { s.show.leave() }
     }
 }
 
@@ -159,6 +229,7 @@ priv fn take(mut s: App, body: [u8]) fails { std.json.Bad } {
             s.unsaved = true
             // The old board shows someone else's work.
             s.board = .None
+            s.known = .None
             s.step = .Pulls { page: 1 }
         }
         .Pulls { page } => {
@@ -208,127 +279,63 @@ priv fn next(mut s: App, at: u64) {
     for m in look.board.mine { if m.standing.turn is .Yours { board.mine.push(m.clone()) } }
     for m in look.board.mine { if m.standing.turn is .Theirs { board.mine.push(m.clone()) } }
     for p in look.pulls { if p.state != "open" && github.is_by(p, s.me) { board.over.push(p.clone()) } }
+    let party = false
+    if !s.me.is_empty() {
+        let merged: Vec<u64> = [p.number for p in board.over if p.merged_at.is_some()]
+        match s.known {
+            // The first look: what was merged before is no news.
+            .None => s.unsaved = true
+            .Some(old) => {
+                for n in merged {
+                    let seen = false
+                    for o in old { if o == n { seen = true } }
+                    if !seen { board.fresh.push(n) }
+                }
+                if !board.fresh.is_empty() { s.unsaved = true }
+            }
+        }
+        s.known = .Some(move merged)
+        // Yesterday's news stays on screen until the app closes, without a second celebration.
+        if board.fresh.is_empty() { if s.board is .Some(old) { board.fresh = old.fresh.clone() } }
+        else { party = true }
+    }
+    s.show.leave()
+    if party { s.show.party = .Some(std.f32.max(s.show.t + 0.3, (s.show.left ?? 0.0) + 2.2)) }
     s.board = .Some(move board)
     s.seen_ns = s.now_ns
     s.step = .Rest
 }
 
-// ---- The screen ----
-
-priv fn screen(s: App, mut v: ui.View<Msg>) {
-    let c = kit.ink(s.dark)
-    v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
-    v.key(.Enter, ui.Mods {}, .Refresh)
-    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(c.bg) }) }) { mut v =>
-        if s.asking { welcome(mut v, s, c); return }
-        v.scroll("page", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 40.0, right: 24.0, bottom: 40.0 } }) }) { mut v =>
-            v.col("w", ui.Box { w: .Fill, gap: 18.0 }) { mut v =>
-                head(mut v, s, c)
-                match s.board {
-                    .Some(b) => { mine(mut v, s, b, c); leads(mut v, s, b, c) }
-                    .None => if !(s.step is .Rest) { kit.say(mut v, "wait", "Asking GitHub…", kit.font(15.0), c.muted) }
-                }
-            }
-        }
+/// The state of everything in one line.
+pub fn summary(s: App, b: Board) -> str {
+    let (yours, all) = (b.yours(), b.mine.len())
+    let theirs = all - yours
+    if s.me.is_empty() {
+        let free: u64 = 0
+        for l in b.leads { if l.open() { free += 1 } }
+        return "${github.count(free, "issue")} with nobody on ${if free == 1 { "it" } else { "them" }} yet."
     }
+    let wait = if theirs == 0 { "" } else if theirs == 1 { " 1 change is waiting on them." } else { " ${theirs} changes are waiting on them." }
+    if yours > 0 { "${github.count(yours, "change")} need${if yours == 1 { "s" } else { "" }} you.${wait}" }
+    else if all > 0 { "Nothing needs you right now.${wait}" }
+    else { "Nothing needs you right now. Pick an issue to help with." }
 }
 
-/// The one question the app asks, on the first run.
-priv fn welcome(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
-    v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("w", ui.Box { w: .Fixed { pt: 440.0 } }) { mut v =>
-            kit.card(mut v, c, "card", if s.me.is_empty() { "Welcome to MemeHelp" } else { "Change your GitHub username" }, "Your GitHub username lets the app find the changes you proposed. It is asked once and stays on this Mac. No password is needed.") { mut v =>
-                kit.input(mut v, c, "name", "Your GitHub username", s.typed, .Fill, { move text => Msg.Typed { text: move text } })
-                if !s.problem.is_empty() { kit.para(mut v, "problem", s.problem, kit.bold(14.0), c.alert) }
-                v.row("do", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                    kit.button(mut v, c, "go", if s.step is .Rest { "Continue" } else { "Looking…" }, Msg.Refresh)
-                    if s.step is .Rest { kit.quiet(mut v, c, "leave", if s.me.is_empty() { "Skip for now" } else { "Cancel" }, Msg.Leave) }
-                }
-            }
-        }
-    }
+/// The part of a github.com address after the project, or `other` when it leads anywhere else.
+pub fn within(link: str, other: str) -> str {
+    let root = "https://github.com/${repo()}/"
+    if link.starts_with(root) { std.text.from_utf8_lossy(std.bytes.of_str(link)[root.len()..link.len()]) } else { other.clone() }
 }
 
-priv fn head(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
-    v.col("head", ui.Box { gap: 12.0 }) { mut v =>
-        v.col("names", ui.Box { gap: 2.0 }) { mut v =>
-            kit.say(mut v, "name", "MemeHelp", kit.bold(26.0), c.ink)
-            kit.say(mut v, "repo", "Helping ${repo()}", kit.font(14.0), c.muted)
-        }
-        v.row("who", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            kit.button(mut v, c, "go", if s.step is .Rest { "Refresh" } else { "Asking…" }, Msg.Refresh)
-            if s.board.is_some() { kit.say(mut v, "when", "Updated ${age(s.seen_ns, s.now_ns)}", kit.font(13.0), c.muted) }
-            v.space()
-            if !s.me.is_empty() { kit.say(mut v, "me", "@${s.me}", kit.bold(14.0), c.ink) }
-            // Not in the middle of a look, which belongs to the current name.
-            if s.step is .Rest { kit.quiet(mut v, c, "change", if s.me.is_empty() { "Set my GitHub username" } else { "Change" }, Msg.Change) }
-        }
-        if !s.problem.is_empty() { kit.para(mut v, "problem", s.problem, kit.bold(14.0), c.alert) }
-    }
-}
-
-priv fn age(then_ns: i64, now_ns: i64) -> str {
-    let mins = if now_ns > then_ns { ((now_ns - then_ns) / 60000000000).to_u64() } else { 0u64 }
-    if mins == 0 { "just now" } else { "${github.count(mins, "minute")} ago" }
-}
-
-priv fn mine(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink) {
-    kit.card(mut v, c, "mine", "How my help is going", "Changes you proposed. GitHub calls them pull requests, or PRs.") { mut v =>
-        if s.me.is_empty() { kit.para(mut v, "who", "Set your GitHub username above to see yours.", kit.font(15.0), c.ink) }
-        else if b.mine.is_empty() && b.over.is_empty() { kit.para(mut v, "none", "You have not proposed a change here yet. Pick something below to start.", kit.font(15.0), c.ink) }
-        for m in b.mine {
-            let yours = m.standing.turn is .Yours
-            row(mut v, c, "p${m.pull.number}", "#${m.pull.number}  ${m.pull.title}", "pull/${m.pull.number}", c.ink) { mut v =>
-                kit.tag(mut v, "turn", if yours { "Your turn" } else { "Waiting on them" }, if yours { c.alert } else { c.accent })
-                kit.para(mut v, "next", m.standing.next, kit.font(14.0), c.ink)
-                kit.para(mut v, "facts", "${m.standing.checks} · opened ${github.ago(m.pull.created_at, s.now_ns)}", kit.font(13.0), c.muted)
-            }
-        }
-        for p in b.over {
-            row(mut v, c, "p${p.number}", "#${p.number}  ${p.title}", "pull/${p.number}", c.muted) { mut v =>
-                match p.merged_at {
-                    .Some(at) => kit.para(mut v, "facts", "Merged ${github.ago(at, s.now_ns)}. Your change is in the project.", kit.font(13.0), c.muted)
-                    .None => kit.para(mut v, "facts", "Closed without being merged.", kit.font(13.0), c.muted)
-                }
-            }
-        }
-    }
-}
-
-priv fn leads(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink) {
-    let free: u64 = 0
-    for l in b.leads { if l.open() { free += 1 } }
-    kit.card(mut v, c, "leads", "Where I can help", "Problems and questions people reported. ${free} of ${b.leads.len()} have no pull request yet.") { mut v =>
-        if b.leads.is_empty() { kit.para(mut v, "none", "No open issues right now.", kit.font(15.0), c.ink) }
-        for l in b.leads {
-            if l.open() { row(mut v, c, "i${l.issue.number}", "#${l.issue.number}  ${l.issue.title}", "issues/${l.issue.number}", c.ink) { mut v => kit.para(mut v, "facts", facts(l, s.now_ns), kit.font(13.0), c.muted) } }
-        }
-        if free < b.leads.len() { kit.say(mut v, "taken", "Someone is already on these", kit.bold(14.0), c.muted) }
-        for l in b.leads {
-            if !l.open() { row(mut v, c, "i${l.issue.number}", "#${l.issue.number}  ${l.issue.title}", "issues/${l.issue.number}", c.muted) { mut v => kit.para(mut v, "facts", facts(l, s.now_ns), kit.font(13.0), c.muted) } }
-        }
-    }
-}
-
-/// What to know about an issue before opening it.
-priv fn facts(l: github.Lead, now_ns: i64) -> str {
-    let parts: Vec<str> = []
-    if !l.pulls.is_empty() { parts.push("Named in PR ${std.text.join(["#${n}" for n in l.pulls], ", ")}") }
-    if !l.taken_by.is_empty() { parts.push("Assigned to ${l.taken_by}") }
-    if l.open() && l.issue.comments > 0 { parts.push("${github.count(l.issue.comments, "comment")}: read first, someone may be on it") }
-    let who = github.login(l.issue.user)
-    parts.push("Opened ${github.ago(l.issue.created_at, now_ns)}${if who.is_empty() { "" } else { " by ${who}" }}")
-    std.text.join(parts, " · ")
-}
-
-/// A title with what to know under it, and the button that opens it on GitHub.
-@inline
-priv fn row(mut v: ui.View<Msg>, c: kit.Ink, key: str, title: str, path: str, color: ui.Color, body: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { gap: 14.0 }) { mut v =>
-        v.col("what", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-            kit.para(mut v, "title", title, kit.bold(15.0), color)
-            body(mut v)
-        }
-        kit.quiet(mut v, c, "open", "Open", Msg.Visit { path: path.clone() })
+/// Finds how the lights of a merge get from its card to the ring, once both are laid out.
+pub fn aim(mut s: App, w: ui.Scene<Msg>) {
+    let .Some(b) = s.board else { return }
+    if b.fresh.is_empty() { return }
+    let root = ui.key("root").child("page").child("w")
+    let wide = root.child("two").child("mine")
+    for side in [wide, root.child("mine")] {
+        let .Some(from) = w.rect_of(side.child("p${b.fresh[0]}").child("path")) else { continue }
+        let .Some(to) = w.rect_of(side.child("record").child("count").child("ring")) else { continue }
+        s.show.hop = .Some((to.x + to.w * 0.5 - (from.x + from.w - 40.0), to.y + to.h * 0.5 - (from.y + 30.0)))
     }
 }
