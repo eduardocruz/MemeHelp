@@ -1,0 +1,264 @@
+/// The one screen. It is drawn from the state alone; `Show` says how far each movement is.
+namespace app
+
+/// The widest the page gets, and from where on it has two columns.
+const PAGE: f32 = 1080.0
+const WIDE: f32 = 940.0
+const GAP: f32 = 20.0
+/// The width of the title, which the lights fly to.
+const TITLE_W: f32 = 166.0
+const RING: f32 = 156.0
+
+/// How far card `i` has come in.
+fn come(s: App, i: u64) -> f32 { light.spring(s.show.open() - 0.5 - 0.13 * std.num.min(i, 8u64).to_f32()) }
+
+pub fn screen(s: App, mut v: ui.View<Msg>) {
+    let c = kit.ink()
+    let (w, h) = (v.width(), v.vh)
+    let page = std.f32.min(PAGE, w - 48.0)
+    let left = (w - page) * 0.5
+    let open = s.show.open()
+    v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
+    v.key(.Enter, ui.Mods {}, .Refresh)
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: kit.rgb(0x070914), to: kit.rgb(0x04040a), vertical: true }) }) }) { mut v =>
+        v.stack("back", ui.Box { h: .Fill }) { mut v =>
+            let b: Vec<ui.engine.TriInst> = []
+            light.sky(mut b, w, h, s.show.drift)
+            v.tris(b)
+        }
+        if s.asking { welcome(mut v, s, c, h) }
+        else if open > 0.0 {
+            v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 24.0, top: 34.0, right: 24.0, bottom: 40.0 } }) { mut v =>
+                v.col("w", ui.Box { w: .Fixed { pt: page }, gap: GAP }) { mut v =>
+                    head(mut v, s, c)
+                    if s.board is .Some(b) {
+                        if w >= WIDE {
+                            let side = (page - GAP) * 0.52
+                            v.row("two", ui.Box { gap: GAP }) { mut v =>
+                                v.col("mine", ui.Box { w: .Fixed { pt: side }, gap: GAP }) { mut v => mine(mut v, s, b, c, side) }
+                                v.col("leads", ui.Box { w: .Fill }) { mut v => leads(mut v, s, b, c) }
+                            }
+                        } else {
+                            v.col("mine", ui.Box { gap: GAP }) { mut v => mine(mut v, s, b, c, page) }
+                            v.col("leads", ui.Box {}) { mut v => leads(mut v, s, b, c) }
+                        }
+                    }
+                }
+            }
+        } else if s.show.since(s.show.born) > HOLD + 1.0 {
+            v.col("wait", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: h * 0.62, right: 0.0, bottom: 0.0 } }) { mut v => kit.say(mut v, "t", "Asking GitHub…", kit.font(15.0), c.muted) }
+        }
+        if open < 1.8 {
+            v.stack("name", ui.Box { h: .Fill }) { mut v =>
+                let big = std.f32.min(780.0, w - 110.0)
+                let b: Vec<ui.engine.TriInst> = []
+                light.name(mut b, light.Spot { x: (w - big) * 0.5, y: h * (if s.asking { 0.17 } else { 0.38 }), w: big }, light.Spot { x: left, y: 42.0, w: TITLE_W }, s.show.since(s.show.born), open)
+                v.tris(b)
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// The one question the app asks, on the first run.
+priv fn welcome(mut v: ui.View<Msg>, s: App, c: kit.Ink, h: f32) {
+    let up = light.spring(s.show.since(s.show.born) - 1.1)
+    v.col("welcome", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 24.0, top: h * 0.45, right: 24.0, bottom: 0.0 } }) { mut v =>
+        v.col("w", ui.Box { w: .Fixed { pt: 440.0 } }) { mut v =>
+            kit.card(mut v, "card", c.line, up) { mut v =>
+                kit.say(mut v, "title", if s.me.is_empty() { "What is your GitHub username?" } else { "Change your GitHub username" }, kit.bold(20.0), c.ink)
+                kit.para(mut v, "about", "It lets the app find the changes you proposed. It is asked once and stays on this Mac. No password is needed.", kit.font(14.5), c.muted)
+                kit.input(mut v, c, "name", "Your GitHub username", s.typed, .Fill, { move text => Msg.Typed { text: move text } })
+                if !s.problem.is_empty() { kit.para(mut v, "problem", s.problem, kit.bold(14.0), c.alert) }
+                v.row("do", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    kit.button(mut v, c, "go", if s.step is .Rest { "Continue" } else { "Looking…" }, c.accent, Msg.Refresh)
+                    if s.step is .Rest { kit.quiet(mut v, c, "leave", if s.me.is_empty() { "Skip for now" } else { "Cancel" }, Msg.Leave) }
+                }
+            }
+        }
+    }
+}
+
+priv fn head(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
+    // The title takes over from the lights as they arrive.
+    let seen = light.smooth((s.show.open() - 0.85) / 0.35)
+    v.col("head", ui.Box { gap: 5.0, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            kit.say(mut v, "name", "MemeHelp", kit.bold(34.0), c.ink)
+            v.space()
+            if !s.me.is_empty() { kit.say(mut v, "me", "@${s.me}", kit.bold(14.0), c.ink) }
+            // Not in the middle of a look, which belongs to the current name.
+            if s.step is .Rest { kit.quiet(mut v, c, "change", if s.me.is_empty() { "Set my GitHub username" } else { "Change" }, Msg.Change) }
+            kit.quiet(mut v, c, "go", if s.step is .Rest { "Refresh" } else { "Asking…" }, Msg.Refresh)
+        }
+        if s.board is .Some(b) { kit.para(mut v, "sum", summary(s, b), kit.bold(17.0), if b.yours() > 0 { c.alert } else { c.ink }) }
+        kit.say(mut v, "repo", if s.board.is_some() { "${repo()} · updated ${age(s.seen_ns, s.now_ns)}" } else { repo() }, kit.font(13.5), c.muted)
+        if !s.problem.is_empty() { kit.para(mut v, "problem", s.problem, kit.bold(14.0), c.alert) }
+    }
+}
+
+priv fn age(then_ns: i64, now_ns: i64) -> str {
+    let mins = if now_ns > then_ns { ((now_ns - then_ns) / 60000000000).to_u64() } else { 0u64 }
+    if mins == 0 { "just now" } else { "${github.count(mins, "minute")} ago" }
+}
+
+/// The left column: a card for each change that was just merged or is open, then the count.
+priv fn mine(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink, w: f32) {
+    let i: u64 = 0
+    let party = s.show.cheer()
+    for p in b.over {
+        if !b.is_fresh(p.number) { continue }
+        // It is shown as it was, and then the merge lands.
+        let done = party >= 0.0
+        let at = 2.0 + light.inout((party + 0.35) / 0.5)
+        change(mut v, s, c, w, i, p, at, light.blend(light.CYAN, light.GREEN, light.smooth(party / 0.4)), if done { c.good } else { c.accent }, if done { "Merged" } else { "Waiting on them" },
+            if done { "Your change is in the project. Thank you." } else { "A maintainer has to merge it." }, "", "Open", "pull/${p.number}")
+        i += 1
+    }
+    for m in b.mine {
+        let t = m.standing
+        let yours = t.turn is .Yours
+        change(mut v, s, c, w, i, m.pull, if t.stop is .Checks { 1.0 } else { 2.0 }, if yours { light.GOLD } else { light.CYAN }, if yours { c.alert } else { c.accent }, if yours { "Your turn" } else { "Waiting on them" },
+            t.next, "${t.checks} · opened ${github.ago(m.pull.created_at, s.now_ns)}", t.action, within(t.link, "pull/${m.pull.number}"))
+        i += 1
+    }
+    record(mut v, s, b, c, i)
+}
+
+const STOPS: [str; 4] = ["Proposed", "Checks", "Review", "Merged"]
+
+/// One change, with its path from proposed to merged. `at` is the stop it has come to.
+priv fn change(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, i: u64, p: github.Pull, at: f32, glow: light.Rgb, color: ui.Color, tag: str, next: str, facts: str, action: str, to: str) {
+    let yours = tag == "Your turn"
+    let merged = tag == "Merged"
+    let inner = w - 48.0
+    let gap = (inner - 80.0) / 3.0
+    kit.card(mut v, "p${p.number}", if yours || merged { color.with_alpha(0.7) } else { c.line }, come(s, i)) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            kit.say(mut v, "k", "YOUR CHANGE  #${p.number}", kit.bold(12.0), c.muted)
+            v.space()
+            kit.tag(mut v, "tag", tag, color)
+        }
+        kit.para(mut v, "title", p.title, kit.bold(20.0), c.ink)
+        kit.para(mut v, "next", next, kit.font(14.5), if merged { c.good } else { c.ink })
+        v.stack("path", ui.Box { h: .Fixed { pt: 74.0 } }) { mut v =>
+            v.stack("lights", ui.Box { h: .Fill }) { mut v =>
+                let b: Vec<ui.engine.TriInst> = []
+                light.path(mut b, 40.0, 30.0, gap, at, glow, s.show.drift)
+                v.tris(b)
+            }
+            v.row("names", ui.Box { pad: ui.Insets { left: 0.0, top: 52.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for n in 0..4u64 {
+                    if n > 0 { v.spacer("s${n}", .Fixed { pt: gap - 80.0 }, .Fixed { pt: 1.0 }) }
+                    v.text_box("n${n}", STOPS[n], .Fixed { pt: 80.0 }, .Hug, v.style(ui.Style { font: kit.bold(12.5), text_align: .Some(.Center), color: .Some(if n.to_f32() <= at + 0.5 { c.ink } else { c.faint }) }))
+                }
+            }
+            if s.show.cheer() < light.BURST && b_fresh(s, p.number) {
+                v.stack("burst", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+                    let b: Vec<ui.engine.TriInst> = []
+                    light.burst(mut b, s.show.cheer(), s.show.hop)
+                    for k in 0..b.len() { b[k] = ui.canvas.tri_shifted(b[k], 40.0 + gap * 3.0, 30.0) }
+                    v.tris(b)
+                }
+            }
+        }
+        v.row("do", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.col("f", ui.Box { w: .Fill }) { mut v => if !facts.is_empty() { kit.para(mut v, "facts", facts, kit.font(13.0), c.muted) } }
+            if yours { kit.button(mut v, c, "open", action, color, Msg.Visit { path: to.clone() }) } else { kit.quiet(mut v, c, "open", action, Msg.Visit { path: to.clone() }) }
+        }
+    }
+}
+priv fn b_fresh(s: App, number: u64) -> bool { match s.board { .Some(b) => b.is_fresh(number), .None => false } }
+
+/// The count of merged changes in its ring, and the changes that are over.
+priv fn record(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink, i: u64) {
+    kit.card(mut v, "record", c.line, come(s, i)) { mut v =>
+        kit.say(mut v, "k", "YOUR TRACK RECORD", kit.bold(12.0), c.muted)
+        if s.me.is_empty() { kit.para(mut v, "who", "Set your GitHub username above to see your changes here.", kit.font(15.0), c.ink); return }
+        let total = b.merged()
+        let hit = s.show.cheer() - light.LAND
+        let roll = light.spring(hit)
+        let before = total - std.num.min(total, b.fresh.len())
+        v.row("count", ui.Box { align: .Center, gap: 22.0 }) { mut v =>
+            v.stack("ring", ui.Box { w: .Fixed { pt: RING }, h: .Fixed { pt: RING } }) { mut v =>
+                v.stack("lights", ui.Box { h: .Fill }) { mut v =>
+                    let l: Vec<ui.engine.TriInst> = []
+                    light.ring(mut l, RING * 0.5, RING * 0.5, 60.0, total > 0, s.show.drift, if b.fresh.is_empty() { 1000.0 } else { hit })
+                    v.tris(l)
+                }
+                // The old number rolls out at the top while the new one comes from below.
+                if roll < 0.98 { number(mut v, "old", before, 48.0 - roll * 30.0, 1.0 - light.sat(roll * 1.6), c) }
+                if roll > 0.02 { number(mut v, "new", total, 48.0 + (1.0 - roll) * 30.0, light.sat(roll * 1.6 - 0.4), c) }
+            }
+            v.col("words", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                kit.say(mut v, "a", if total == 1 { "change merged" } else { "changes merged" }, kit.bold(20.0), c.ink)
+                kit.para(mut v, "b", if total > 0 { "Your work is part of the project." } else if b.mine.is_empty() { "Propose a change and the first merge lights up this ring." } else { "Your first merge lights up this ring." }, kit.font(14.5), c.muted)
+            }
+        }
+        for p in b.over {
+            let done = match p.merged_at { .Some(at) => "Merged ${github.ago(at, s.now_ns)}", .None => "Closed without being merged" }
+            link(mut v, s, c, "o${p.number}", "#${p.number}  ${p.title}", done, "pull/${p.number}", p.merged_at.is_some(), 0.0)
+        }
+    }
+}
+
+priv fn number(mut v: ui.View<Msg>, key: str, n: u64, top: f32, seen: f32, c: kit.Ink) {
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
+        v.text_box("n", "${n}", .Fill, .Hug, v.style(ui.Style { font: kit.bold(if n < 100 { 50.0 } else { 38.0 }), text_align: .Some(.Center), color: .Some(c.ink) }))
+    }
+}
+
+priv fn leads(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink) {
+    let free: u64 = 0
+    for l in b.leads { if l.open() { free += 1 } }
+    kit.card(mut v, "leads", c.line, come(s, 1)) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            kit.say(mut v, "title", "Where I can help", kit.bold(20.0), c.ink)
+            kit.para(mut v, "about", "Problems and questions people reported. ${free} of ${b.leads.len()} have no pull request yet.", kit.font(14.5), c.muted)
+        }
+        if b.leads.is_empty() { kit.para(mut v, "none", "No open issues right now.", kit.font(15.0), c.ink) }
+        v.col("list", ui.Box { gap: 4.0 }) { mut v =>
+            let i: u64 = 0
+            for l in b.leads {
+                if l.open() { link(mut v, s, c, "i${l.issue.number}", l.issue.title, "#${l.issue.number} · ${facts(l, s.now_ns)}", "issues/${l.issue.number}", true, late(s, i)); i += 1 }
+            }
+            if free < b.leads.len() {
+                v.col("t", ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, right: 0.0, bottom: 4.0 } }) { mut v => kit.say(mut v, "taken", "Someone is already on these", kit.bold(14.0), c.muted) }
+            }
+            for l in b.leads {
+                if !l.open() { link(mut v, s, c, "i${l.issue.number}", l.issue.title, "#${l.issue.number} · ${facts(l, s.now_ns)}", "issues/${l.issue.number}", false, late(s, i)); i += 1 }
+            }
+        }
+    }
+}
+/// How far issue `i` still is from its place, 1 to 0: they come in one after the other.
+priv fn late(s: App, i: u64) -> f32 { 1.0 - light.spring(s.show.open() - 0.8 - 0.07 * std.num.min(i, 14u64).to_f32()) }
+
+/// What to know about an issue before opening it.
+priv fn facts(l: github.Lead, now_ns: i64) -> str {
+    let parts: Vec<str> = []
+    if !l.pulls.is_empty() { parts.push("Named in PR ${std.text.join(["#${n}" for n in l.pulls], ", ")}") }
+    if !l.taken_by.is_empty() { parts.push("Assigned to ${l.taken_by}") }
+    if l.open() && l.issue.comments > 0 { parts.push("${github.count(l.issue.comments, "comment")}: read first, someone may be on it") }
+    let who = github.login(l.issue.user)
+    parts.push("Opened ${github.ago(l.issue.created_at, now_ns)}${if who.is_empty() { "" } else { " by ${who}" }}")
+    std.text.join(parts, " · ")
+}
+
+/// A row that opens a page of the project, with a light that wakes up under the pointer.
+priv fn link(mut v: ui.View<Msg>, s: App, c: kit.Ink, key: str, title: str, facts: str, to: str, bright: bool, away: f32) {
+    let style = v.style(ui.Style { radius: 13.0, squircle: true, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(c.accent.with_alpha(0.55)), bg: .Some(ui.Color.clear()), hover_bg: .Some(c.soft), opacity: light.sat(1.0 - away) })
+    v.row(key, ui.Box { style, align: .Center, gap: 10.0, pad: ui.Insets { left: 8.0 + 46.0 * std.f32.max(0.0, away), top: 9.0, right: 12.0, bottom: 9.0 } }) { mut v =>
+        v.on_click(Msg.Visit { path: to.clone() })
+        let near = v.spring("near-${key}", if v.is_hovered(v.scope_id()) { 1.0 } else { 0.0 }, motion.SNAP)
+        v.stack("mark", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+            let l: Vec<ui.engine.TriInst> = []
+            light.mark(mut l, 17.0, 17.0, bright, near, s.show.drift)
+            v.tris(l)
+        }
+        v.col("what", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            kit.para(mut v, "title", title, kit.bold(15.0), if bright { c.ink } else { c.muted })
+            kit.para(mut v, "facts", facts, kit.font(13.0), c.muted)
+        }
+    }
+}
