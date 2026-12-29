@@ -33,7 +33,7 @@ They move fast only when something happens: the app opens, or a change is merged
 
 ## Status
 
-This is an early version, and there is nothing to download yet. It runs on Macs with Apple silicon and macOS 14 or later. Everything specific to macOS is in `native/bridge.m` and the build scripts, so other systems are possible later.
+This is an early version, and there is nothing to download yet. It runs on Macs with Apple silicon and macOS 14.4 or later. Everything specific to macOS is in `native/bridge.m` and the build scripts, so other systems are possible later.
 
 ## Build it
 
