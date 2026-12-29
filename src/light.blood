@@ -29,8 +29,11 @@ fn rainbow(u: f32) -> Rgb { if u < 0.5 { blend(CYAN, VIOLET, u * 2.0) } else { b
 
 // ---- One light ----
 
-/// Ink without coverage: under premultiplied blending it only adds.
-fn ink(c: Rgb, k: f32) -> simd<f16, 4> { std.simd.f32x4.to_f16(std.simd.f32x4.from_array([c.r * k, c.g * k, c.b * k, 0.0])) }
+/// Ink with next to no coverage: under premultiplied blending it only adds. The coverage can't be 0,
+/// because on macOS and Windows Blood leaves out every pixel of a triangle at or below 0.0005, which
+/// this stays above on soft edges too. Linux draws them all.
+const COVER: f32 = 0.004
+fn ink(c: Rgb, k: f32) -> simd<f16, 4> { std.simd.f32x4.to_f16(std.simd.f32x4.from_array([c.r * k, c.g * k, c.b * k, COVER])) }
 fn p2(x: f32, y: f32) -> simd<f32, 2> { std.simd.f32x2.from_array([x, y]) }
 
 /// A disc that fades from its middle to its rim, in `n` slices.
