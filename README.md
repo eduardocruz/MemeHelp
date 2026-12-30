@@ -23,11 +23,13 @@ MemeHelp is unofficial. It is not affiliated with or endorsed by 6529.
 
 ## What it does with your data
 
-The app asks for your GitHub username once, the first time you open it. There is no password, and the app only reads what is already public. It talks to `api.github.com` and nothing else. Your username, your pins and your archive are saved on your Mac, in `~/Library/Application Support/MemeHelp/`. So is what the app last showed and what it learned about the repositories. It opens with that at once, and still has it when GitHub doesn't answer.
+The app asks for your GitHub username once, the first time you open it. It doesn't ask for a password, and it only reads what is already public. It talks to `api.github.com` and nothing else. Your username, your pins and your archive are saved on your Mac, in `~/Library/Application Support/MemeHelp/`. So is what the app last showed and what it learned about the repositories. It opens with that at once, and still has it when GitHub doesn't answer.
 
 It never downloads a repository. Sizes come from GitHub's list of the files, so they are file sizes, not lines.
 
-Without an account GitHub answers 60 questions an hour. One look takes about 4, plus 4 for each of your 6 newest open pull requests. The app looks again every 30 minutes, or when you press Refresh. By itself it asks about a pull request where nothing happened only every two hours; Refresh always asks. With the questions left over it learns the sizes, the activity and the waiting times, about 3 questions for each repository, the pinned ones first. **So the first time, it takes a few hours until every chart is full.** It always leaves some questions for you.
+If the [GitHub command line tool](https://cli.github.com) is on your Mac and signed in, the app uses that sign-in to ask GitHub, because GitHub then answers 5,000 questions an hour. It stays in memory, is never saved, and goes to `api.github.com` only. Everything works without it too.
+
+Without an account GitHub answers 60 questions an hour. One look takes about 4, plus 4 for each of your 6 newest open pull requests. The app looks again every 30 minutes, or when you press Refresh. By itself it asks about a pull request where nothing happened only every two hours; Refresh always asks. With the questions left over it learns the sizes, the activity and the waiting times, about 3 questions for each repository, the pinned ones first. **So without the sign-in, it takes a few hours until every chart is full.** It always leaves some questions for you.
 
 ## How it decides
 
@@ -69,4 +71,4 @@ MemeHelp is written in [Blood](https://blood-lang.org), a language that is still
 | `src/name.blood` | The name as points, made by `tools/name.py` |
 | `src/kit.blood` | Colors, text and buttons |
 | `src/main.blood` | The window, the files on disk and the browser |
-| `native/bridge.m` | HTTPS through macOS, because Blood's own has not been audited |
+| `native/bridge.m` | HTTPS through macOS, because Blood's own has not been audited, and the GitHub sign-in |

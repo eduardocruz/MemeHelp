@@ -340,7 +340,7 @@ pub fn stale(s: App) -> bool { !s.asking && s.step is .Rest && s.now_ns - s.trie
 
 /// The address of the current question on api.github.com, "" when there is none.
 pub fn path(s: App) -> str {
-    let mine = "/search/issues?per_page=100&sort=created&q=org:${ORG}+is:pr+author:${s.me}"
+    let mine = "/search/issues?per_page=100&sort=created&q=org:${ORG}+is:public+is:pr+author:${s.me}"
     match s.step {
         .Rest => ""
         .Who => "/users/${s.typed.trim()}"
@@ -383,7 +383,7 @@ priv fn stop(mut s: App) {
 priv fn limited(s: App, reset_s: i64) -> str {
     let left = reset_s - s.now_ns / 1000000000
     let when = if reset_s > 0 && left > 0 { "in ${github.count((left / 60 + 1).to_u64(), "minute")}" } else { "in a few minutes" }
-    "GitHub limits how often it can be asked without an account. Try again ${when}."
+    "GitHub limits how often it can be asked. Try again ${when}."
 }
 
 /// Reads the answer to the current question and moves to the next one.
