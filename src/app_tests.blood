@@ -60,7 +60,7 @@ test "the first view doesn't wait for the close looks, and quiet pull requests a
     says(mut s, AGAIN)
     assert s.show.left.is_none()
     says(mut s, NONE)
-    assert s.show.left.is_some() && s.board.is_none() && path(s).ends_with("/pulls/7")
+    assert s.show.left.is_some() && s.board.is_none() && path(s).ends_with("/pulls/7") && summary(s).starts_with("Asking")
     says(mut s, r#"{"mergeable":true,"head":{"sha":"abc"}}"#); says(mut s, "[]"); says(mut s, "{\"check_runs\":[]}"); says(mut s, "{\"workflow_runs\":[]}"); says(mut s, "[]")
     assert s.step is .Rest
     s.now_ns += STALE_NS + 1

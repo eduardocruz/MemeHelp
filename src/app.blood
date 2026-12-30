@@ -3,7 +3,7 @@
 namespace app
 
 /// Shown next to the name. bundle.sh checks that it is the one in package.blood.
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.3.1"
 /// Whose repositories are followed.
 pub const ORG: str = "6529-Collections"
 /// The repository shown on the first run.
@@ -551,7 +551,8 @@ pub fn summary(s: App) -> str {
         let free = h.free()
         return "${github.count(free, "issue")} with nobody on ${if free == 1 { "it" } else { "them" }} yet."
     }
-    let .Some(b) = s.board else { return "" }
+    // Never empty: the buttons below would move when the line arrives.
+    let .Some(b) = s.board else { return if s.step is .Rest { "Your changes could not be loaded." } else { "Asking GitHub about your changes…" } }
     let (yours, all) = (b.yours(), b.mine.len())
     let theirs = all - yours
     let wait = if theirs == 0 { "" } else if theirs == 1 { " 1 change is waiting on them." } else { " ${theirs} changes are waiting on them." }

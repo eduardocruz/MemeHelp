@@ -35,7 +35,7 @@ pub fn screen(s: App, mut v: ui.View<Msg>) {
                     match s.tab {
                         .Galaxy => galaxy(mut v, s, c, page, std.f32.max(440.0, h - 262.0))
                         .Repos => shelves(mut v, s, c, page)
-                        .Sizes => map(mut v, s, c, page, std.f32.max(420.0, h - 300.0))
+                        .Sizes => map(mut v, s, c, page, std.f32.max(420.0, h - (if s.chart.repo.is_empty() { 300.0 } else { 345.0 })))
                         .Charts => charts(mut v, s, c, page)
                         .System => diagram(mut v, s, c, page)
                         .Work => {
