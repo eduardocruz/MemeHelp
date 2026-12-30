@@ -1,6 +1,6 @@
 #!/bin/sh
-# Opens the app's real window for 15 seconds and uses it like a new person would: a username that
-# doesn't exist, then a real one. Asks GitHub for real. MEMEHELP_OPEN=1 also opens the first row in
+# Opens the app's real window for 25 seconds and uses it like a new person would: a username that
+# doesn't exist, then a real one, then every view, pinning the first repository. Asks GitHub for real. MEMEHELP_OPEN=1 also opens the first row in
 # the browser. usage: tests/window.sh <GitHub username> <picture folder>
 set -e
 cd "$(dirname "$0")/.."
@@ -19,3 +19,4 @@ settings="$(mktemp -d)"
 MEMEHELP_USER="$user" MEMEHELP_DIR="$settings" MEMEHELP_OUT="$out" build/window-test
 saved="$(cat "$settings/settings.json")"; rm -rf "$settings"
 echo "$saved" | grep -qi "\"user\": *\"$user\"" && echo "ok   the username was found and saved" || { echo "FAIL saved: $saved"; exit 1; }
+echo "$saved" | grep -q '"pins": *\["' && echo "ok   the first repository was pinned" || { echo "FAIL saved: $saved"; exit 1; }

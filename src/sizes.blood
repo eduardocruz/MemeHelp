@@ -1,0 +1,172 @@
+/// The treemaps: which files count as code, how they add up to folders, and where each rectangle goes.
+namespace sizes
+
+@derive(std.Json) pub struct Leaf { path: str, size: Option<u64> = .None }
+/// GitHub's list of every file of a repository. Only files have a size.
+@derive(std.Json) pub struct Tree { tree: Vec<Leaf>, truncated: Option<bool> = .None }
+
+pub struct File { path: str, size: u64 }
+
+/// What a file is written in, for its color.
+@derive(Eq, Copy) pub enum Kind { Rust, Script, Solidity, Python, Style, Words, Other, Data }
+pub const KINDS: [str; 8] = ["Rust", "TypeScript and JavaScript", "Solidity", "Python", "Pages and styles", "Documents", "Other code", "Not code"]
+pub fn Kind.at(k: Kind) -> u64 { match k { .Rust => 0, .Script => 1, .Solidity => 2, .Python => 3, .Style => 4, .Words => 5, .Other => 6, .Data => 7 } }
+priv fn kind_at(i: u64) -> Kind { match i { 0 => .Rust, 1 => .Script, 2 => .Solidity, 3 => .Python, 4 => .Style, 5 => .Words, 6 => .Other, _ => .Data } }
+
+priv fn has(list: str, word: str) -> bool { list.contains(" ${word} ") }
+
+/// Folders that hold what others wrote or what a machine made.
+const FOREIGN: str = " node_modules vendor vendored third_party third-party dist build target out .yarn .next generated __generated__ __snapshots__ lib-cov coverage artifacts "
+/// The most a person writes in one file. What is bigger was made by a machine.
+const HAND: u64 = 600000
+
+/// What `path` is. Everything that people don't write by hand is `.Data`.
+pub fn kind(path: str, size: u64) -> Kind {
+    let parts = std.text.split(std.text.lower(path), "/")
+    let name = parts[parts.len() - 1].clone()
+    for i in 0..parts.len() - 1 { if has(FOREIGN, parts[i]) { return .Data } }
+    if size > HAND || name.contains(".min.") || name.contains(".generated.") || name.contains("-lock.") || name.ends_with(".d.ts.map") { return .Data }
+    let dot = try { std.text.rfind(name, ".")? } catch { _ => return if has(" makefile dockerfile license readme ", name) { .Other } else { .Data } }
+    let end = name[dot + 1..name.len()]
+    if end == "rs" { .Rust }
+    else if has(" ts tsx js jsx mjs cjs mts cts vue svelte ", end) { .Script }
+    else if end == "sol" { .Solidity }
+    else if end == "py" { .Python }
+    else if has(" html htm css scss sass less ", end) { .Style }
+    else if has(" md mdx rst txt adoc tex ", end) { .Words }
+    else if has(" java kt swift m mm c h cc cpp hpp go rb php sh bash zsh ps1 bat sql proto graphql toml yml yaml blood wgsl glsl metal lean tla cairo zig lua dart ", end) { .Other }
+    else { .Data }
+}
+
+/// Every file with its size, from GitHub's answer.
+pub fn files(t: Tree) -> Vec<File> { [File { path: l.path.clone(), size: l.size ?? 0 } for l in t.tree if (l.size ?? 0) > 0] }
+
+/// All bytes, and those of code.
+pub fn total(all: Vec<File>) -> (u64, u64) {
+    let (sum, code): (u64, u64) = (0, 0)
+    for f in all { sum += f.size; if !(kind(f.path, f.size) is .Data) { code += f.size } }
+    (sum, code)
+}
+
+// ---- Kept on disk ----
+
+/// One line for each file. A name with a line break in it is left out.
+pub fn write(all: Vec<File>, cut: bool) -> str {
+    let out = if cut { "cut\n" } else { "whole\n" }
+    for f in all { if !f.path.contains("\n") { out.push("${f.size} ${f.path}\n") } }
+    out
+}
+pub fn read(text: str) -> (Vec<File>, bool) {
+    let out: Vec<File> = []
+    for l in std.text.lines(text) {
+        let two = try { std.text.split_once(l, " ")? } catch { _ => continue }
+        let size = try { std.text.parse_u64(two.before)? } catch { _ => continue }
+        out.push(File { path: two.after.clone(), size })
+    }
+    (out, text.starts_with("cut"))
+}
+
+// ---- Rectangles ----
+
+/// A part of a tile, one level deeper.
+pub struct Bit { name: str, size: u64, kind: Kind }
+pub struct Tile {
+    name: str
+    size: u64
+    kind: Kind
+    /// It can be opened.
+    folder: bool
+    /// Its biggest parts, biggest first.
+    bits: Vec<Bit> = []
+}
+
+priv struct Sum { name: str, size: u64 = 0, folder: bool = false, by: Vec<u64> = [], bits: Vec<Bit> = [], find: Map<str, u64> = Map.new() }
+
+/// The most tiles drawn, and parts within one.
+pub const MOST: u64 = 44
+const BITS: u64 = 26
+
+/// What is directly inside folder `at` ("" or "src/"), biggest first. `every` also counts what isn't code.
+pub fn inside(all: Vec<File>, at: str, every: bool) -> Vec<Tile> {
+    let sums: Vec<Sum> = []
+    let find: Map<str, u64> = Map.new()
+    for f in all {
+        if !f.path.starts_with(at) { continue }
+        let k = kind(f.path, f.size)
+        if k is .Data && !every { continue }
+        let rest: str = f.path[at.len()..f.path.len()].clone()
+        let parts = std.text.splitn(rest, "/", 3)
+        let i = match find.get_view(parts[0]) {
+            .Some(i) => i
+            .None => { sums.push(Sum { name: parts[0].clone(), folder: parts.len() > 1, by: [0u64 for _ in 0..8u64] }); find.insert(parts[0].clone(), sums.len() - 1); sums.len() - 1 }
+        }
+        sums[i].size += f.size
+        sums[i].by[k.at()] += f.size
+        if parts.len() < 2 { continue }
+        let b = match sums[i].find.get_view(parts[1]) {
+            .Some(b) => b
+            .None => { let n = sums[i].bits.len(); sums[i].bits.push(Bit { name: parts[1].clone(), size: 0, kind: k }); sums[i].find.insert(parts[1].clone(), n); n }
+        }
+        sums[i].bits[b].size += f.size
+    }
+    let out: Vec<Tile> = []
+    for s in sums {
+        let top: u64 = 0
+        for k in 0..8u64 { if s.by[k] > s.by[top] { top = k } }
+        let bits = s.bits.clone()
+        bits.sort_by { a, b => b.size.cmp(a.size) }
+        bits.truncate(BITS)
+        out.push(Tile { name: s.name.clone(), size: s.size, kind: kind_at(top), folder: s.folder, bits: move bits })
+    }
+    out.sort_by { a, b => b.size.cmp(a.size) }
+    out
+}
+
+@derive(Copy) pub struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+/// Fills a `w` by `h` rectangle with one rectangle for each of `sizes` (biggest first), as close to
+/// squares as it goes (Bruls, Huizing and van Wijk, 2000).
+pub fn squares(sizes: Vec<u64>, w: f32, h: f32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let sum: f32 = 0.0
+    for s in sizes { sum += s.to_f32() }
+    if sum <= 0.0 || w <= 0.0 || h <= 0.0 { return [Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for _ in sizes] }
+    let k = w * h / sum
+    let left = Spot { x: 0.0, y: 0.0, w, h }
+    let i: u64 = 0
+    while i < sizes.len() {
+        let side = std.f32.max(0.001, std.f32.min(left.w, left.h))
+        // Takes tiles into this strip as long as that makes the worst of them less stretched.
+        let first = std.f32.max(0.0001, sizes[i].to_f32() * k)
+        let (area, end) = (first, i + 1)
+        let worst = shape(area, first, first, side)
+        while end < sizes.len() {
+            let a = std.f32.max(0.0001, sizes[end].to_f32() * k)
+            let next = shape(area + a, first, a, side)
+            if next > worst { break }
+            worst = next
+            area += a
+            end += 1
+        }
+        let deep = area / side
+        let along: f32 = 0.0
+        for j in i..end {
+            let len = std.f32.max(0.0001, sizes[j].to_f32() * k) / deep
+            out.push(if left.w >= left.h { Spot { x: left.x, y: left.y + along, w: deep, h: len } } else { Spot { x: left.x + along, y: left.y, w: len, h: deep } })
+            along += len
+        }
+        left = if left.w >= left.h { Spot { x: left.x + deep, y: left.y, w: std.f32.max(0.0, left.w - deep), h: left.h } } else { Spot { x: left.x, y: left.y + deep, w: left.w, h: std.f32.max(0.0, left.h - deep) } }
+        i = end
+    }
+    out
+}
+/// How stretched the worst tile of a strip is, 1 for a square.
+priv fn shape(area: f32, big: f32, small: f32, side: f32) -> f32 {
+    let (s, a) = (side * side, area * area)
+    std.f32.max(s * big / a, a / (s * small))
+}
+
+pub fn words(bytes: u64) -> str {
+    if bytes < 1000 { "${bytes} bytes" } else if bytes < 1000000 { "${bytes / 1000} KB" }
+    else if bytes < 10000000 { "${bytes / 1000000}.${bytes / 100000 % 10} MB" } else if bytes < 1000000000 { "${bytes / 1000000} MB" } else { "${bytes / 1000000000}.${bytes / 100000000 % 10} GB" }
+}

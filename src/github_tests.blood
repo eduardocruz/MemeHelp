@@ -2,8 +2,8 @@ namespace github
 
 const REPO: str = "example/project"
 
-priv fn pull(number: u64, state: str, body: str) -> Pull {
-    Pull { number, title: "A change", state: state.clone(), created_at: "2026-01-01T00:00:00Z", head: Head { sha: "abc" }, body: .Some(body.clone()), user: .Some(User { login: "ana" }) }
+priv fn pull(number: u64, body: str) -> Issue {
+    Issue { number, title: "A change", created_at: "2026-01-01T00:00:00Z", comments: 0, body: .Some(body.clone()), user: .Some(User { login: "ana" }), pull_request: .Some(Mark {}) }
 }
 priv fn issue(number: u64) -> Issue { Issue { number, title: "A problem", created_at: "2026-01-01T00:00:00Z", comments: 0 } }
 priv fn talk(what: str, who: str, state: str, at: str) -> Event {
@@ -27,9 +27,8 @@ test "an issue is named by number, project or address" {
 }
 
 test "issues nobody is on come first, and pull requests are not issues" {
-    let mark = Issue { pull_request: .Some(Mark {}), ..issue(9) }
     let given = Issue { assignees: .Some([User { login: "bo" }]), ..issue(4) }
-    let all = leads([issue(1), issue(2), issue(3), given, mark], [pull(7, "open", "Fixes #1"), pull(8, "closed", "Fixes #3"), pull(6, "open", "Like #1")], REPO)
+    let all = leads([issue(1), issue(2), issue(3), given, pull(7, "Fixes #1"), pull(6, "Like #1")], REPO)
     assert all.len() == 4
     assert all[0].issue.number == 2 && all[1].issue.number == 3
     assert all[0].open() && all[1].open() && !all[2].open() && !all[3].open()
@@ -75,9 +74,32 @@ test "checks: failing is yours, held back is theirs, conflicts come first" {
 }
 
 test "GitHub's answers are read, with what it leaves out or adds" {
-    let text = "[{\"number\":5,\"title\":\"T \\u00e9\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"head\":{\"sha\":\"s\",\"x\":[1,{}]},\"body\":null,\"user\":null,\"merged_at\":null,\"extra\":{\"a\":1.5}}]"
-    let got = try { std.json.decode<Vec<Pull>>(text)? } catch { _ => [] }
-    assert got.len() == 1 && got[0].title == "T é" && got[0].body.is_none() && !is_by(got[0], "ana") && !is_by(got[0], "")
+    let text = "{\"total_count\":1,\"items\":[{\"number\":5,\"title\":\"T \\u00e9\",\"state\":\"closed\",\"created_at\":\"2026-01-01T00:00:00Z\",\"comments\":0,\"body\":null,\"user\":null,\"extra\":{\"a\":1.5},\"pull_request\":{\"url\":\"u\",\"merged_at\":\"2026-01-02T00:00:00Z\"},\"repository_url\":\"https://api.github.com/repos/6529-Collections/Janus\"}]}"
+    let got = try { std.json.decode<Found>(text)?.items.clone() } catch { _ => [] }
+    assert got.len() == 1
+    let p = pull_of(got[0])
+    assert p.title == "T é" && p.repo == "Janus" && !p.open && p.merged_at == .Some("2026-01-02T00:00:00Z")
+    assert repo_of(issue(1)) == ""
+}
+
+priv fn deed(number: u64, who: str, what: str, at: str) -> Deed {
+    let p = Payload { action: .Some(if what == "opened" { "opened" } else { "created" }), pull_request: .Some(About { number }) }
+    if what == "review" { p.review = .Some(Mark {}) }
+    if what == "comment" { p = Payload { action: .Some("created"), issue: .Some(About { number, pull_request: .Some(Mark {}) }), comment: .Some(Mark {}) } }
+    Deed { created_at: "2026-01-01T${at}:00Z", actor: .Some(User { login: who.clone() }), payload: p }
+}
+
+test "waiting for an answer ends with the first word of another person" {
+    // The newest first, as GitHub sends them.
+    let all: Vec<Deed> = [deed(2, "bo", "review", "20:00"), deed(1, "bo", "review", "15:00"), deed(1, "cy", "comment", "12:00"), deed(1, "ana", "comment", "11:00"), deed(1, "helper[bot]", "comment", "10:05"), deed(3, "ana", "opened", "10:02"), deed(1, "ana", "opened", "10:00")]
+    // #2 was opened before all this, and #3 still waits.
+    assert replies(all) == [120u64]
+    assert middle([9, 1, 5]) == 5 && middle([]) == 0
+}
+
+test "repository names become part of addresses and file names" {
+    assert valid_repo("6529-validator") && valid_repo(".github") && valid_repo("a_b.c")
+    assert !valid_repo("") && !valid_repo("..") && !valid_repo("a/b") && !valid_repo("a b") && !valid_repo("é")
 }
 
 test "names that could not be accounts are refused" {

@@ -1,0 +1,43 @@
+namespace sizes
+
+test "code is what people write" {
+    assert kind("src/a.rs", 10) is .Rust && kind("a/B.TSX", 10) is .Script && kind("x.sol", 1) is .Solidity && kind("README.md", 1) is .Words
+    assert kind("Makefile", 1) is .Other && kind("noend", 1) is .Data && kind("a.png", 1) is .Data && kind("data.json", 1) is .Data
+    assert kind("node_modules/a/b.js", 1) is .Data && kind("web/vendor/x.ts", 1) is .Data && kind("lib/app.min.js", 1) is .Data && kind("huge.rs", 700000) is .Data
+    // A file may be called like such a folder.
+    assert kind("src/build.rs", 1) is .Rust
+}
+
+test "folders add up, biggest first" {
+    let all: Vec<File> = [File { path: "a/x/1.rs", size: 5 }, File { path: "a/2.py", size: 3 }, File { path: "b.md", size: 6 }, File { path: "c.png", size: 99 }, File { path: "ab/z.rs", size: 1 }]
+    let t = inside(all, "", false)
+    assert t.len() == 3 && t[0].name == "a" && t[0].size == 8 && t[0].folder && t[0].kind is .Rust && t[0].bits.len() == 2
+    assert t[1].name == "b.md" && !t[1].folder
+    assert inside(all, "", true)[0].name == "c.png"
+    let deep = inside(all, "a/", false)
+    assert deep.len() == 2 && deep[0].name == "x" && deep[0].folder
+    assert total(all) == (114u64, 15u64)
+}
+
+test "the list survives the disk" {
+    let all: Vec<File> = [File { path: "a b/c.rs", size: 5 }, File { path: "bad\nname", size: 1 }]
+    let (back, cut) = read(write(all, true))
+    assert cut && back.len() == 1 && back[0].path == "a b/c.rs" && back[0].size == 5
+}
+
+test "rectangles fill the space, as big as their numbers say" {
+    let give: Vec<u64> = [60, 30, 30, 20, 10, 5, 5, 1]
+    let r = squares(give, 600.0, 400.0)
+    let sum: f32 = 0.0
+    for i in 0..give.len() {
+        let a = r[i].w * r[i].h
+        sum += a
+        assert (a - give[i].to_f32() * 240000.0 / 161.0).abs() < 20.0
+        assert r[i].x > -0.1 && r[i].y > -0.1 && r[i].x + r[i].w < 600.1 && r[i].y + r[i].h < 400.1
+        for j in 0..i { assert r[i].x + r[i].w < r[j].x + 0.1 || r[j].x + r[j].w < r[i].x + 0.1 || r[i].y + r[i].h < r[j].y + 0.1 || r[j].y + r[j].h < r[i].y + 0.1 }
+    }
+    assert (sum - 240000.0).abs() < 50.0
+    assert squares([], 1.0, 1.0).is_empty() && squares([0, 0], 1.0, 1.0).len() == 2
+}
+
+test "sizes in words" { assert words(999) == "999 bytes" && words(48900) == "48 KB" && words(1240000) == "1.2 MB" && words(48000000) == "48 MB" && words(1549830000) == "1.5 GB" }

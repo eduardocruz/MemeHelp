@@ -11,6 +11,9 @@ pub const VIOLET: Rgb = Rgb { r: 0.36, g: 0.18, b: 1.0 }
 pub const PINK: Rgb = Rgb { r: 1.0, g: 0.14, b: 0.48 }
 pub const GREEN: Rgb = Rgb { r: 0.08, g: 0.95, b: 0.42 }
 pub const GOLD: Rgb = Rgb { r: 1.0, g: 0.52, b: 0.12 }
+pub const STEEL: Rgb = Rgb { r: 0.42, g: 0.52, b: 0.82 }
+pub const TEAL: Rgb = Rgb { r: 0.05, g: 0.78, b: 0.74 }
+pub const DUST: Rgb = Rgb { r: 0.30, g: 0.30, b: 0.40 }
 const WHITE: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 }
 
 // ---- Numbers ----
@@ -244,4 +247,103 @@ pub fn burst(mut out: Vec<ui.engine.TriInst>, u: f32, hop: Option<(f32, f32)>) {
         let lift = (g * PI).sin() * (40.0 + 90.0 * rnd(i, 53))
         spark(mut out, (hx + co * 62.0) * g + lift * 0.6, (hy + s * 62.0) * g + lift * 0.5, 1.6, GREEN, 1.0)
     }
+}
+
+// ---- In the charts ----
+
+/// Four sharp corners, brighter at the top.
+pub fn pane(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, c: Rgb, top: f32, low: f32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let (a, b) = (ink(c, top), ink(c, low))
+    let meta = std.simd.u32x4.from_array([ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA, 0u32, 0u32])
+    out.push(ui.engine.TriInst { a: p2(x, y), b: p2(x + w, y), c: p2(x + w, y + h), ink_a: a, ink_b: a, ink_c: b, meta })
+    out.push(ui.engine.TriInst { a: p2(x, y), b: p2(x + w, y + h), c: p2(x, y + h), ink_a: a, ink_b: b, ink_c: b, meta })
+}
+
+/// A straight line of light.
+pub fn line(mut out: Vec<ui.engine.TriInst>, x0: f32, y0: f32, x1: f32, y1: f32, wide: f32, c: Rgb, k0: f32, k1: f32) {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let len = (dx * dx + dy * dy).sqrt()
+    if len < 0.01 { return }
+    let (nx, ny) = (-dy / len * wide * 0.5, dx / len * wide * 0.5)
+    let (a, b) = (ink(c, k0), ink(c, k1))
+    let meta = std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0u32, 0u32, 0u32])
+    out.push(ui.engine.TriInst { a: p2(x0 + nx, y0 + ny), b: p2(x1 + nx, y1 + ny), c: p2(x1 - nx, y1 - ny), ink_a: a, ink_b: b, ink_c: b, meta })
+    out.push(ui.engine.TriInst { a: p2(x0 + nx, y0 + ny), b: p2(x1 - nx, y1 - ny), c: p2(x0 - nx, y0 - ny), ink_a: a, ink_b: b, ink_c: a, meta })
+}
+
+priv fn bent(a: (f32, f32), m: (f32, f32), b: (f32, f32), t: f32) -> (f32, f32) { (mix(mix(a.0, m.0, t), mix(m.0, b.0, t), t), mix(mix(a.1, m.1, t), mix(m.1, b.1, t), t)) }
+/// A bent line from one point to another through the pull of a third, with `n` lights running along it.
+/// `dashed` leaves gaps, for what isn't there yet.
+pub fn bend(mut out: Vec<ui.engine.TriInst>, a: (f32, f32), m: (f32, f32), b: (f32, f32), c: Rgb, k: f32, dashed: bool, n: u64, drift: f32) {
+    for i in 0..36u64 {
+        if dashed && i % 3 == 2 { continue }
+        let (p, q) = (bent(a, m, b, i.to_f32() / 36.0), bent(a, m, b, (i + 1).to_f32() / 36.0))
+        line(mut out, p.0, p.1, q.0, q.1, 1.6, c, k, k)
+    }
+    for i in 0..n {
+        let u = (i.to_f32() / n.to_f32() + drift * 0.13 + rnd(i, 61) * 0.2).fract()
+        let p = bent(a, m, b, u)
+        spark(mut out, p.0, p.1, 1.5, c, sat(u * 8.0) * sat((1.0 - u) * 8.0) * std.f32.min(1.0, k * 3.0))
+    }
+}
+
+/// Activity over time: one bar of light for each of `all`, the highest `h` tall, on the line `y`.
+pub fn pulse(mut out: Vec<ui.engine.TriInst>, all: Vec<u64>, x: f32, y: f32, w: f32, h: f32, c: Rgb, drift: f32) {
+    let top: u64 = 1
+    for n in all { top = std.num.max(top, n) }
+    let step = w / std.num.max(1u64, all.len()).to_f32()
+    pane(mut out, x, y - 1.0, w, 1.0, c, 0.35, 0.35)
+    for i in 0..all.len() {
+        if all[i] == 0 { continue }
+        // The root keeps a quiet week visible next to a busy one.
+        let tall = std.f32.max(2.5, h * (all[i].to_f32() / top.to_f32()).sqrt())
+        let bx = x + step * i.to_f32()
+        pane(mut out, bx + 1.5, y - tall, step - 3.0, tall, c, 0.75, 0.10)
+        spark(mut out, bx + step * 0.5, y - tall, 1.6, c, 0.65 + 0.35 * (drift * 1.7 + i.to_f32()).sin())
+    }
+}
+
+/// A star with four soft rays. `k` is how bright it is, 0 to 1.
+pub fn star(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, c: Rgb, k: f32, near: f32, i: u64, drift: f32) {
+    let beat = 0.85 + 0.15 * (drift * (1.1 + rnd(i, 71)) + rnd(i, 72) * TAU).sin()
+    let on = (0.15 + 0.85 * k) * beat
+    glow(mut out, x, y, r * (3.6 + 2.0 * near), c, 0.55 * on + 0.35 * near)
+    let long = r * (1.6 + 2.6 * k + 1.5 * near)
+    for (dx, dy) in [(1.0f32, 0.0f32), (-1.0f32, 0.0f32), (0.0f32, 1.0f32), (0.0f32, -1.0f32)] { line(mut out, x, y, x + dx * long, y + dy * long, 1.6, c, 0.8 * on, 0.0) }
+    spark(mut out, x, y, r * (0.55 + 0.25 * near), c, 0.4 + 0.6 * on)
+    for j in 0..(3.0 + 7.0 * k).to_u64() {
+        let (s, co) = (TAU * rnd(j, i + 80) + drift * (0.25 + 0.4 * rnd(j, 73))).sin_cos()
+        let rr = r * (1.5 + 1.6 * rnd(j, i + 90))
+        spark(mut out, x + co * rr, y + s * rr * 0.6, 0.9, c, 0.55 * on)
+    }
+}
+
+/// A bubble. `free` is how much of it is bright.
+pub fn bubble(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, c: Rgb, free: f32, near: f32, i: u64, drift: f32) {
+    disc(mut out, x, y, r, c, 0.10 + 0.34 * free + 0.2 * near, 48)
+    let n = std.num.max(16u64, (r * 1.6).to_u64())
+    for j in 0..n {
+        let th = TAU * (j.to_f32() / n.to_f32() + drift / ROUND * (1.0 + rnd(i, 74)))
+        let rr = r + (th * 4.0 + drift * 1.4 + i.to_f32()).sin() * 1.2
+        spark(mut out, x + th.cos() * rr, y + th.sin() * rr, 1.0 + 0.5 * near, c, 0.25 + 0.6 * free + 0.3 * near)
+    }
+}
+
+/// A change on its way from `x` to `end`; `reply` is where someone first answered, below 0 for
+/// nowhere. While it is under way its lights crowd where it is stuck.
+pub fn journey(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, end: f32, reply: f32, there: bool, c: Rgb, drift: f32) {
+    line(mut out, x, y, end, y, 2.0, c, 0.15, 0.5)
+    let n = 12 + ((end - x) / 9.0).to_u64()
+    for i in 0..n {
+        let q = (rnd(i, 75) + drift * (0.10 + 0.05 * rnd(i, 76))).fract()
+        let u = if there { q } else { 1.0 - (1.0 - q) * (1.0 - q) * (1.0 - q) }
+        let sway = 5.0 * (rnd(i, 77) - 0.5)
+        spark(mut out, mix(x, end, u), y + sway, 0.9 + 0.7 * rnd(i, 78), c, 0.8 * sat(q * 9.0) * sat((1.0 - q) * 5.0))
+    }
+    spark(mut out, x, y, 2.6, c, 0.6)
+    if reply >= 0.0 { glow(mut out, reply, y, 13.0, VIOLET, 0.9); spark(mut out, reply, y, 3.2, VIOLET, 1.0) }
+    let pulse = 0.5 + 0.5 * (drift * 3.0).sin()
+    glow(mut out, end, y, 20.0 + 8.0 * pulse, c, 0.8)
+    spark(mut out, end, y, 4.2, c, 1.0)
 }

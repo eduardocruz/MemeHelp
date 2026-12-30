@@ -1,0 +1,579 @@
+/// The views next to the person's work: the galaxy, the repositories, the maps, the charts and the
+/// diagram of the whole system.
+namespace app
+
+/// The color of each group in system.blood.
+fn group_light(g: u64) -> light.Rgb { match g { 0 => light.CYAN, 1 => light.VIOLET, 2 => light.GOLD, 3 => light.PINK, 4 => light.GREEN, _ => light.STEEL } }
+fn group_ink(g: u64) -> ui.Color { kit.rgb(match g { 0 => 0x8cc8ff, 1 => 0xb7a6ff, 2 => 0xffc06a, 3 => 0xff9cc2, 4 => 0x6dffb2, _ => 0xb9c3df }) }
+/// The color of each kind of file in sizes.blood.
+fn kind_light(k: sizes.Kind) -> light.Rgb { match k { .Rust => light.GOLD, .Script => light.CYAN, .Solidity => light.VIOLET, .Python => light.GREEN, .Style => light.PINK, .Words => light.TEAL, .Other => light.STEEL, .Data => light.DUST } }
+
+/// How recently a repository was updated: 1 for today, near 0 after two months.
+fn fresh(s: App, r: github.Repo) -> f32 {
+    let days = github.minutes(github.when_ns(r.pushed_at ?? ""), s.now_ns).to_f32() / 1440.0
+    (-days / 14.0).exp()
+}
+fn when(s: App, r: github.Repo) -> str { let a = github.ago(r.pushed_at ?? "", s.now_ns); if a.is_empty() { "Never updated" } else { "Updated ${a}" } }
+
+/// How many of the person's changes are in `repo`, open or merged.
+fn given(s: App, repo: str) -> u64 {
+    let .Some(b) = s.board else { return 0 }
+    let n: u64 = 0
+    for m in b.mine { if m.pull.repo == repo { n += 1 } }
+    for p in b.more { if p.repo == repo { n += 1 } }
+    for p in b.over { if p.repo == repo && p.merged_at.is_some() { n += 1 } }
+    n
+}
+
+priv fn title(mut v: ui.View<Msg>, c: kit.Ink, what: str, about: str) {
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        kit.say(mut v, "title", what, kit.bold(20.0), c.ink)
+        kit.para(mut v, "about", about, kit.font(14.5), c.muted)
+    }
+}
+
+/// Says what still has to be counted, while something has.
+priv fn counting(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
+    let (n, all) = counted(s)
+    if n < all { kit.para(mut v, "counting", "Still counting, ${n * 100 / std.num.max(1u64, all)}% done. Without an account GitHub answers 60 questions an hour, so the first time takes a few hours. The results are kept on this Mac.", kit.font(13.0), c.muted) }
+}
+
+// ---- The galaxy ----
+
+/// Every repository as a star, with the person in the middle.
+priv fn galaxy(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, h: f32) {
+    let places = system.places()
+    let up = light.smooth(s.show.view() / 1.4)
+    let (cx, cy) = (w * 0.5, h * 0.5)
+    let names = shelf(s)
+    // Each group is a small constellation: where it is, and how many stars it has.
+    let count: Vec<u64> = [0u64 for _ in 0..6u64]
+    for n in names { count[system.find(places, n).group] += 1 }
+    let taken: Vec<u64> = [0u64 for _ in 0..6u64]
+    let told = ""
+    v.stack("galaxy", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        let b: Vec<ui.engine.TriInst> = []
+        let spots: Vec<(f32, f32)> = []
+        for i in 0..names.len() {
+            let p = system.find(places, names[i])
+            let g = p.group
+            let gx = w * (0.17 + 0.33 * (g % 3).to_f32())
+            let gy = h * (if g < 3 { 0.25 } else { 0.76 })
+            let n = count[g]
+            let th = 6.2831855 * (taken[g].to_f32() + 0.25 * (g % 2).to_f32()) / n.to_f32() - 1.5707963
+            taken[g] += 1
+            let far = if n == 1 { 0.0 } else { 1.0 }
+            // They spread from the middle as the view opens.
+            let x = light.mix(cx, gx + th.cos() * w * 0.105 * far, up)
+            let y = light.mix(cy, gy + th.sin() * h * 0.145 * far, up)
+            spots.push((x, y))
+        }
+        for g in 0..6u64 { if count[g] > 0 { light.glow(mut b, w * (0.17 + 0.33 * (g % 3).to_f32()), h * (if g < 3 { 0.25 } else { 0.76 }), w * 0.17, group_light(g), 0.10 * up) } }
+        for i in 0..names.len() {
+            let .Some(r) = repo_at(s, names[i]) else { continue }
+            let (x, y) = spots[i]
+            let g = system.find(places, names[i]).group
+            let near = kit.near(mut v, "s-${names[i]}")
+            let mine = given(s, names[i])
+            if mine > 0 { light.bend(mut b, (cx, cy), (light.mix(cx, x, 0.5), light.mix(cy, y, 0.5) - 30.0), (x, y), light.GREEN, 0.35 * up, false, std.num.min(24u64, 4 + mine * 3), s.show.drift) }
+            light.star(mut b, x, y, 7.0, group_light(g), fresh(s, r), near, i, s.show.drift)
+            if near > 0.5 { told = "${r.name} · ${when(s, r)}${if mine > 0 { " · ${github.count(mine, "change")} of yours" } else { "" }}${match r.description { .Some(d) => "\n${first(d)}", .None => "" }}" }
+        }
+        light.glow(mut b, cx, cy, 34.0, light.GREEN, 0.5 * up)
+        light.spark(mut b, cx, cy, 5.0, light.GREEN, up)
+        v.stack("lights", ui.Box { h: .Fill }) { mut v => v.tris(b) }
+        kit.label(mut v, "you", if s.me.is_empty() { "You" } else { "@${s.me}" }, cx - 90.0, cy + 14.0, 180.0, kit.bold(13.0), c.good, .Center)
+        for g in 0..6u64 {
+            if count[g] > 0 { kit.label(mut v, "g${g}", system.GROUPS[g], w * (0.17 + 0.33 * (g % 3).to_f32()) - 90.0, h * (if g < 3 { 0.25 } else { 0.76 }) - 9.0, 180.0, kit.bold(12.0), group_ink(g).with_alpha(0.75), .Center) }
+        }
+        for i in 0..names.len() {
+            let (x, y) = spots[i]
+            let p = system.find(places, names[i])
+            let k = match repo_at(s, names[i]) { .Some(r) => fresh(s, r), .None => 0.0 }
+            kit.label(mut v, "n-${names[i]}", "${if s.pins.contains(names[i]) { "★ " } else { "" }}${p.name}", x - 70.0, y + 13.0, 140.0, kit.bold(12.0), c.ink.with_alpha(0.45 + 0.5 * k), .Center)
+            kit.place(mut v, "s-${names[i]}", x - 24.0, y - 20.0, 48.0, 48.0, ui.StyleId.none()) { mut v => v.on_click(Msg.Pick { repo: names[i].clone() }); v.describe_label("Open ${p.name}") }
+        }
+    }
+    v.col("told", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
+        v.text_box("t", if told.is_empty() { "The brighter a star, the more recently it was updated. Lines lead to where your changes are. Click a star to open it." } else { told }, .Fill, .Hug, v.style(ui.Style { font: kit.font(13.5), text_align: .Some(.Center), color: .Some(if told.is_empty() { c.muted } else { c.ink }) }))
+    }
+}
+
+/// The first sentence of a description.
+fn first(text: str) -> str {
+    let at = try { text.find_from(". ", 0)? } catch { _ => return text.clone() }
+    text[0..at + 1]
+}
+
+// ---- The repositories ----
+
+priv fn shelves(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    let names = shelf(s)
+    kit.card(mut v, "repos", c.line, come(s, 0)) { mut v =>
+        title(mut v, c, "Repositories", "All ${s.repos.len()} public ones of 6529, the last updated first. The bars show the commits in each of the last 12 weeks. Pins and the archive are only in this app: nothing changes on GitHub.")
+        counting(mut v, s, c)
+        v.col("list", ui.Box { gap: 2.0 }) { mut v =>
+            for i in 0..names.len() {
+                if i > 0 && s.pins.contains(names[i - 1]) && !s.pins.contains(names[i]) { v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c.line) }) }) }
+                shelf_row(mut v, s, c, w, names[i], i)
+            }
+        }
+        if names.is_empty() { kit.para(mut v, "none", if s.step is .Rest { "The list could not be loaded. Press Refresh to ask again." } else { "Asking GitHub…" }, kit.font(15.0), c.ink) }
+    }
+    let gone = [r.name.clone() for r in s.repos if s.archived.contains(r.name)]
+    if !gone.is_empty() {
+        kit.card(mut v, "gone", c.line, come(s, 1)) { mut v =>
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                kit.say(mut v, "title", "Archived by you (${gone.len()})", kit.bold(17.0), c.ink)
+                v.space()
+                kit.quiet(mut v, c, "show", if s.show_archived { "Hide" } else { "Show" }, Msg.ShowArchived)
+            }
+            if s.show_archived { v.col("list", ui.Box { gap: 2.0 }) { mut v => for i in 0..gone.len() { shelf_row(mut v, s, c, w, gone[i], 0) } } }
+        }
+    }
+}
+
+priv fn shelf_row(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, name: str, i: u64) {
+    let .Some(r) = repo_at(s, name) else { return }
+    let g = system.find(system.places(), name).group
+    let pinned = s.pins.contains(name)
+    let gone = s.archived.contains(name)
+    let style = v.style(ui.Style { radius: 13.0, squircle: true, border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(c.accent.with_alpha(0.55)), bg: .Some(ui.Color.clear()), hover_bg: .Some(c.soft), opacity: light.sat(1.0 - late(s, i)) })
+    v.row("r-${name}", ui.Box { style, align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        v.on_click(Msg.Pick { repo: name.clone() })
+        let near = v.spring("near-${name}", if v.hover_within(v.scope_id()) { 1.0 } else { 0.0 }, motion.SNAP)
+        v.stack("mark", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+            let l: Vec<ui.engine.TriInst> = []
+            light.star(mut l, 17.0, 17.0, 4.2, group_light(g), if gone { 0.0 } else { fresh(s, r) }, near, i, s.show.drift)
+            v.tris(l)
+        }
+        v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            kit.para(mut v, "name", "${if pinned { "★ " } else { "" }}${name}", kit.bold(15.0), if gone { c.muted } else { c.ink })
+            let parts: Vec<str> = [when(s, r)]
+            if help_at(s, name) is .Some(h) { parts.push(if h.leads.is_empty() { "no open issues" } else { "${github.count(h.leads.len(), "open issue")}, ${h.free()} free" }) }
+            if fact_at(s, name) is .Some(f) { if f.sized_ns > 0 { parts.push("${sizes.words(f.code)} of code") } }
+            if r.archived == .Some(true) { parts.push("closed for changes on GitHub") }
+            kit.para(mut v, "facts", std.text.join(parts, " · "), kit.font(13.0), c.muted)
+            if w > 700.0 { if r.description is .Some(d) { kit.para(mut v, "about", first(d), kit.font(13.0), c.faint) } }
+        }
+        if w > 620.0 {
+            v.stack("pulse", ui.Box { w: .Fixed { pt: 168.0 }, h: .Fixed { pt: 40.0 } }) { mut v =>
+                if fact_at(s, name) is .Some(f) {
+                    if !f.weeks.is_empty() {
+                        let l: Vec<ui.engine.TriInst> = []
+                        light.pulse(mut l, f.weeks, 0.0, 36.0, 168.0, 28.0, group_light(g), s.show.drift)
+                        v.tris(l)
+                    }
+                }
+            }
+        }
+        if !gone { kit.quiet(mut v, c, "pin", if pinned { "Unpin" } else { "Pin" }, Msg.Pin { repo: name.clone() }) }
+        kit.quiet(mut v, c, "archive", if gone { "Bring back" } else { "Archive" }, Msg.Archive { repo: name.clone() })
+    }
+}
+
+// ---- The maps ----
+
+priv fn map(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, h: f32) {
+    let k = s.chart
+    let all = k.repo.is_empty()
+    kit.card(mut v, "map", c.line, come(s, 0)) { mut v =>
+        let sum: u64 = 0
+        for t in k.tiles { sum += t.size }
+        v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("h", ui.Box { w: .Fill }) { mut v =>
+                title(mut v, c, if all { "Sizes of all repositories" } else { k.repo }, if all { "Each rectangle is as big as ${if k.every { "all files" } else { "the code" }} of a repository. Click one to look inside." } else { "${sizes.words(sum)} ${if k.every { "in all files" } else { "of code" }} here. Click a folder to go in, or a file to read it on GitHub.${if k.cut { " GitHub left some files out of its list." } else { "" }}" })
+            }
+            kit.quiet(mut v, c, "every", if k.every { "Only code" } else { "Include all files" }, Msg.Every)
+        }
+        if !all { trail(mut v, c, w - 48.0, k) }
+        if all { counting(mut v, s, c) }
+        if k.tiles.is_empty() {
+            let text = if all { "No sizes yet. They arrive one repository at a time." } else if k.of != k.repo { if s.core.now(s.now_ns) == 0 { "GitHub has answered all it does in an hour. This map comes when it answers again." } else { "Asking GitHub for the list of files…" } } else { "There is no code here. Include all files to see what is." }
+            v.col("none", ui.Box { h: .Fixed { pt: 160.0 }, pad: ui.Insets.xy(0.0, 40.0) }) { mut v => kit.para(mut v, "t", text, kit.font(15.0), c.ink) }
+            return
+        }
+        tiles(mut v, s, c, w - 48.0, h)
+        let seen: Vec<bool> = [false for _ in 0..8u64]
+        let places = system.places()
+        for t in k.tiles { seen[if all { system.find(places, t.name).group } else { t.kind.at() }] = true }
+        v.row("legend", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            for i in 0..8u64 {
+                if !seen[i] { continue }
+                v.row("l${i}", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.stack("dot", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) { mut v =>
+                        let l: Vec<ui.engine.TriInst> = []
+                        light.spark(mut l, 7.0, 7.0, 4.0, if all { group_light(i) } else { kind_light(KIND[i]) }, 1.0)
+                        v.tris(l)
+                    }
+                    kit.say(mut v, "t", if all { system.GROUPS[i] } else { sizes.KINDS[i] }, kit.font(12.5), c.muted)
+                }
+            }
+        }
+    }
+}
+const KIND: [sizes.Kind; 8] = [sizes.Kind.Rust, sizes.Kind.Script, sizes.Kind.Solidity, sizes.Kind.Python, sizes.Kind.Style, sizes.Kind.Words, sizes.Kind.Other, sizes.Kind.Data]
+
+/// The way back up from the folder on the map.
+priv fn trail(mut v: ui.View<Msg>, c: kit.Ink, w: f32, k: Chart) {
+    let way: Vec<(str, str, bool, Msg)> = [("all", "‹ All repositories", false, Msg.Map { repo: "" }), ("top", k.repo.clone(), k.at.is_empty(), Msg.Into { at: "" })]
+    let at = ""
+    for part in std.text.split(k.at, "/") {
+        if part.is_empty() { continue }
+        at.push("${part}/")
+        way.push(("d-${at}", part.clone(), at == k.at, Msg.Into { at: at.clone() }))
+    }
+    way.push(("issues", "Its issues", false, Msg.Pick { repo: k.repo.clone() }))
+    kit.strip(mut v, c, "trail", w, way)
+}
+
+priv fn tiles(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, h: f32) {
+    let k = s.chart
+    let all = k.repo.is_empty()
+    let places = system.places()
+    let n = std.num.min(k.tiles.len(), sizes.MOST)
+    let give: Vec<u64> = [k.tiles[i].size for i in 0..n]
+    let rest: u64 = 0
+    for i in n..k.tiles.len() { rest += k.tiles[i].size }
+    // The small ones share one rectangle, which goes where its size puts it.
+    let slot = n
+    if rest > 0 { slot = 0; while slot < n && give[slot] >= rest { slot += 1 }; give = [if i < slot { k.tiles[i].size } else if i == slot { rest } else { k.tiles[i - 1].size } for i in 0..n + 1] }
+    let spots = sizes.squares(give, w, h)
+    v.stack("tiles", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        let b: Vec<ui.engine.TriInst> = []
+        for i in 0..give.len() {
+            let q = spots[i]
+            if q.w < 2.0 || q.h < 2.0 { continue }
+            let more = rest > 0 && i == slot
+            let ix = if rest > 0 && i > slot { i - 1 } else { i }
+            let color = if more { light.DUST } else if all { group_light(system.find(places, k.tiles[ix].name).group) } else { kind_light(k.tiles[ix].kind) }
+            let near = if more { 0.0 } else { kit.near(mut v, "t-${k.tiles[ix].name}") }
+            // They light up one after the other.
+            let on = light.smooth((s.show.view() - 0.025 * i.to_f32()) / 0.5)
+            light.pane(mut b, q.x + 1.5, q.y + 1.5, q.w - 3.0, q.h - 3.0, color, (0.30 + 0.25 * near) * on, (0.09 + 0.12 * near) * on)
+            if more || q.w < 90.0 || q.h < 92.0 { continue }
+            let bits = k.tiles[ix].bits
+            let part = sizes.squares([x.size for x in bits], q.w - 16.0, q.h - 58.0)
+            for j in 0..bits.len() {
+                let a = part[j]
+                if a.w > 3.0 && a.h > 3.0 { light.pane(mut b, q.x + 8.0 + a.x + 1.0, q.y + 50.0 + a.y + 1.0, a.w - 2.0, a.h - 2.0, kind_light(bits[j].kind), 0.22 * on, 0.10 * on) }
+            }
+        }
+        v.stack("lights", ui.Box { h: .Fill }) { mut v => v.tris(b) }
+        for i in 0..give.len() {
+            let q = spots[i]
+            if q.w < 2.0 || q.h < 2.0 { continue }
+            let more = rest > 0 && i == slot
+            let ix = if rest > 0 && i > slot { i - 1 } else { i }
+            let name = if more { "${k.tiles.len() - n} smaller ones" } else { k.tiles[ix].name.clone() }
+            let style = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(c.line), hover_border: .Some(if more { c.line } else { c.ink }), clip_children: true })
+            kit.place(mut v, if more { "rest" } else { "t-${name}" }, q.x + 1.5, q.y + 1.5, std.f32.max(1.0, q.w - 3.0), std.f32.max(1.0, q.h - 3.0), style) { mut v =>
+                if !more {
+                    if all { v.on_click(Msg.Map { repo: name.clone() }) }
+                    else if k.tiles[ix].folder { v.on_click(Msg.Into { at: "${k.at}${name}/" }) }
+                    else { v.on_click(Msg.Visit { path: "${k.repo}/blob/HEAD/${escaped("${k.at}${name}", true)}" }) }
+                    v.describe_label("${name}, ${sizes.words(give[i])}")
+                }
+                let room = q.w - 17.0
+                if room > 34.0 && q.h > 24.0 {
+                    let shown = if all { system.find(places, name).name.clone() } else if !more && k.tiles[ix].folder { "${name}/" } else { name.clone() }
+                    kit.label(mut v, "n", fit(mut v, shown, kit.bold(13.0), room), 7.0, 5.0, room, kit.bold(13.0), c.ink, .Left)
+                    if q.h > 44.0 { kit.label(mut v, "s", sizes.words(give[i]), 7.0, 23.0, room, kit.font(12.0), c.ink.with_alpha(0.72), .Left) }
+                }
+            }
+        }
+    }
+}
+
+/// `text` cut to `w`, with "…" when something is missing.
+fn fit(mut v: ui.View<Msg>, text: str, f: ui.Font, w: f32) -> str {
+    if v.measure_text(text, f) <= w { return text.clone() }
+    let n = text.len()
+    while n > 1 {
+        n -= 1
+        if !text.is_char_boundary(n) { continue }
+        let cut = "${text[0..n]}…"
+        if v.measure_text(cut, f) <= w { return cut }
+    }
+    "…"
+}
+
+// ---- The charts ----
+
+priv fn charts(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    kit.card(mut v, "need", c.line, come(s, 0)) { mut v => bubbles(mut v, s, c, w - 48.0) }
+    kit.card(mut v, "motion", c.line, come(s, 1)) { mut v => journeys(mut v, s, c, w - 48.0) }
+    kit.card(mut v, "year", c.line, come(s, 2)) { mut v => year(mut v, s, c, w - 48.0) }
+    kit.card(mut v, "pace", c.line, come(s, 3)) { mut v => pace(mut v, s, c, w - 48.0) }
+}
+
+/// Open issues: a bubble for each repository, bright as far as nobody is on them.
+priv fn bubbles(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    title(mut v, c, "Where help is needed", "The bigger a bubble, the more open issues. The brighter, the more of them have nobody on them. Click one to see its issues.")
+    let list: Vec<(str, u64, u64)> = []
+    let top: u64 = 1
+    for name in shelf(s) { if help_at(s, name) is .Some(h) { if !h.leads.is_empty() { list.push((name.clone(), h.leads.len(), h.free())); top = std.num.max(top, h.leads.len()) } } }
+    if s.side.got_ns == 0 { kit.para(mut v, "wait", "Asking GitHub for the open issues everywhere…", kit.font(13.0), c.muted) }
+    if list.is_empty() { return }
+    list.sort_by { a, b => b.1.cmp(a.1) }
+    let h: f32 = 380.0
+    let spots = packed([18.0 + 74.0 * (x.1.to_f32() / top.to_f32()).sqrt() for x in list], w, h)
+    let told = ""
+    v.stack("bubbles", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        let places = system.places()
+        let b: Vec<ui.engine.TriInst> = []
+        for i in 0..list.len() {
+            let (x, y, r) = spots[i]
+            let near = kit.near(mut v, "b-${list[i].0}")
+            let grow = light.spring(s.show.view() - 0.2 - 0.04 * i.to_f32())
+            light.bubble(mut b, x, y, r * grow, group_light(system.find(places, list[i].0).group), list[i].2.to_f32() / list[i].1.to_f32(), near, i, s.show.drift)
+            if near > 0.5 { told = "${list[i].0}: ${github.count(list[i].1, "open issue")}, ${list[i].2} with nobody on them" }
+        }
+        v.stack("lights", ui.Box { h: .Fill }) { mut v => v.tris(b) }
+        for i in 0..list.len() {
+            let (x, y, r) = spots[i]
+            kit.place(mut v, "b-${list[i].0}", x - r, y - r, r * 2.0, r * 2.0, v.style(ui.Style { corners: .Capsule })) { mut v => v.on_click(Msg.Pick { repo: list[i].0.clone() }); v.describe_label("${list[i].0}, ${list[i].1} open issues") }
+            let big = r > 33.0
+            kit.label(mut v, "c${i}", "${list[i].1}", x - r, if big { y - 17.0 } else { y - 9.0 }, r * 2.0, kit.bold(if big { 17.0 } else { 13.0 }), c.ink, .Center)
+            if big { let name = fit(mut v, system.find(places, list[i].0).name, kit.font(12.0), r * 1.8); kit.label(mut v, "n${i}", name, x - r, y + 3.0, r * 2.0, kit.font(12.0), c.ink.with_alpha(0.8), .Center) }
+        }
+    }
+    v.text_box("told", if told.is_empty() { "Point at a bubble to see its name." } else { told }, .Fill, .Hug, v.style(ui.Style { font: kit.bold(13.5), text_align: .Some(.Center), color: .Some(if told.is_empty() { c.faint } else { c.ink }) }))
+}
+
+/// Circles of the given sizes close together in the middle of `w` by `h`, scaled down until they fit.
+fn packed(sizes: Vec<f32>, w: f32, h: f32) -> Vec<(f32, f32, f32)> {
+    let scale: f32 = 1.0
+    for _ in 0..14u64 {
+        let out: Vec<(f32, f32, f32)> = []
+        let fits = true
+        for i in 0..sizes.len() {
+            let r = sizes[i] * scale
+            let found = false
+            for step in 0..900u64 {
+                let u = step.to_f32()
+                let (sn, co) = (u * 2.3999632).sin_cos()
+                let far = u.sqrt() * 9.0
+                // Wider than tall, like the space it has.
+                let (x, y) = (w * 0.5 + co * far * 1.9, h * 0.5 + sn * far * 0.75)
+                if x - r < 6.0 || x + r > w - 6.0 || y - r < 6.0 || y + r > h - 6.0 { continue }
+                let free = true
+                for (ox, oy, or) in out { let (dx, dy, d) = (x - ox, y - oy, r + or + 7.0); if dx * dx + dy * dy < d * d { free = false; break } }
+                if free { out.push((x, y, r)); found = true; break }
+            }
+            if !found { fits = false; break }
+        }
+        if fits { return out }
+        scale *= 0.9
+    }
+    [(w * 0.5, h * 0.5, 1.0) for _ in sizes]
+}
+
+/// The person's changes over time.
+priv fn journeys(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    title(mut v, c, "Your changes in motion", "From the day you proposed it to now, or to the merge. The lights crowd where a change is stuck. A violet stop marks someone's first answer.")
+    trips(mut v, s, c, w)
+}
+priv struct Trip { key: str, title: str, facts: str, to: str, mins: u64, reply: Option<u64>, there: bool, yours: bool }
+priv fn trips(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    let .Some(b) = s.board else { kit.para(mut v, "none", if s.me.is_empty() { "Set your GitHub username above to see your changes here." } else { "Asking GitHub…" }, kit.font(15.0), c.ink); return }
+    let trips: Vec<Trip> = []
+    for m in b.mine {
+        let from = github.when_ns(m.pull.created_at)
+        let mins = github.minutes(from, s.now_ns)
+        let yours = m.standing.turn is .Yours
+        trips.push(Trip { key: id(m.pull), title: m.pull.title.clone(), facts: "${m.pull.repo} · ${github.span(mins)} so far, ${if yours { "your turn" } else { "waiting on them" }}", to: "${m.pull.repo}/pull/${m.pull.number}", mins, reply: if m.standing.replied.is_empty() { .None } else { .Some(github.minutes(from, github.when_ns(m.standing.replied))) }, there: false, yours })
+    }
+    let n: u64 = 0
+    for p in b.over {
+        let .Some(at) = p.merged_at else { continue }
+        if n == 5 { break }
+        n += 1
+        let mins = github.minutes(github.when_ns(p.created_at), github.when_ns(at))
+        trips.push(Trip { key: id(p), title: p.title.clone(), facts: "${p.repo} · merged after ${github.span(mins)}", to: "${p.repo}/pull/${p.number}", mins, reply: .None, there: true, yours: false })
+    }
+    if trips.is_empty() { kit.para(mut v, "none", "Propose a change and it starts its way here.", kit.font(15.0), c.ink); return }
+    let most: u64 = 1
+    for t in trips { most = std.num.max(most, t.mins) }
+    for t in trips {
+        v.col("j-${t.key}", ui.Box { gap: 2.0, pad: ui.Insets.xy(8.0, 6.0), style: v.style(ui.Style { radius: 12.0, squircle: true, hover_bg: .Some(c.soft), bg: .Some(ui.Color.clear()) }) }) { mut v =>
+            v.on_click(Msg.Visit { path: t.to.clone() })
+            kit.para(mut v, "title", t.title, kit.bold(14.5), c.ink)
+            v.stack("way", ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+                let l: Vec<ui.engine.TriInst> = []
+                let long = w - 60.0
+                // Short ones stay visible next to a long one.
+                let end = 14.0 + long * (0.08 + 0.92 * t.mins.to_f32() / most.to_f32()) * light.inout(s.show.view() / 1.6)
+                let reply = match t.reply { .Some(r) => 14.0 + (end - 14.0) * std.f32.min(1.0, r.to_f32() / std.num.max(1u64, t.mins).to_f32()), .None => -1.0 }
+                light.journey(mut l, 14.0, 17.0, end, reply, t.there, if t.there { light.GREEN } else if t.yours { light.GOLD } else { light.CYAN }, s.show.drift)
+                v.tris(l)
+            }
+            kit.para(mut v, "facts", t.facts, kit.font(13.0), if t.there { c.good } else if t.yours { c.alert } else { c.muted })
+        }
+    }
+}
+
+/// The person's merges, a square for each day of the last 53 weeks.
+priv fn year(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    let today = s.now_ns / 86400000000000
+    // Weeks start on Sunday; 1970-01-01 was a Thursday.
+    let start = today - (today + 4) % 7 - 52 * 7
+    let days: Vec<u64> = [0u64 for _ in 0..371u64]
+    let total: u64 = 0
+    if s.board is .Some(b) {
+        for p in b.over {
+            let .Some(at) = p.merged_at else { continue }
+            let d = github.when_ns(at) / 86400000000000 - start
+            if d >= 0 && d < 371 { days[d.to_u64()] += 1; total += 1 }
+        }
+    }
+    let who = if s.me.is_empty() { "Your year" } else { "The year of @${s.me}" }
+    title(mut v, c, who, if s.me.is_empty() { "Set your GitHub username above to see your merged changes here." } else { "${github.count(total, "change")} merged into 6529 in the last 12 months. A light for each day, in universal time." })
+    let step = std.f32.min(18.5, w / 53.0)
+    let left = (w - step * 53.0) * 0.5
+    v.stack("grid", ui.Box { h: .Fixed { pt: step * 7.0 + 22.0 } }) { mut v =>
+        let b: Vec<ui.engine.TriInst> = []
+        let on = s.show.view()
+        for i in 0..371u64 {
+            if start + i.to_i64() > today { continue }
+            let (x, y) = (left + (i / 7).to_f32() * step, (i % 7).to_f32() * step)
+            let seen = light.smooth((on - 0.3 - 0.016 * (i / 7).to_f32()) / 0.3)
+            light.pane(mut b, x + 1.5, y + 1.5, step - 3.0, step - 3.0, light.VIOLET, 0.10 * seen, 0.06 * seen)
+            if days[i] > 0 {
+                let k = std.f32.min(1.0, 0.55 + 0.15 * days[i].to_f32())
+                light.pane(mut b, x + 1.5, y + 1.5, step - 3.0, step - 3.0, light.GREEN, k * seen, 0.5 * k * seen)
+                light.glow(mut b, x + step * 0.5, y + step * 0.5, step * (1.6 + 0.3 * (s.show.drift * 2.0 + i.to_f32()).sin()), light.GREEN, 0.7 * seen)
+            }
+        }
+        v.stack("lights", ui.Box { h: .Fill }) { mut v => v.tris(b) }
+        let last = ""
+        for k in 0..52u64 {
+            let d = std.time.civil_from_days(start + k.to_i64() * 7 + 6)
+            let m = std.time.month_short(d.month)
+            if m != last { if k > 0 { kit.label(mut v, "m${k}", m, left + k.to_f32() * step, step * 7.0 + 4.0, 40.0, kit.font(11.5), c.faint, .Left) }; last = m }
+        }
+    }
+}
+
+/// Where a wait goes on a line from a minute to 100 days, 0 to 1.
+fn tens(mins: u64) -> f32 { std.f32.min(1.0, std.num.max(1u64, mins).to_f32().ln() / 11.88) }
+
+/// How long pull requests wait, for each repository.
+priv fn pace(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    title(mut v, c, "How fast they answer", "The usual wait for someone else's first word on a pull request, and for the merge. The quickest are on top. Each step to the right is ten times longer.")
+    counting(mut v, s, c)
+    let list: Vec<(str, u64, u64, u64)> = []
+    for name in shelf(s) { if fact_at(s, name) is .Some(f) { if f.timed_ns > 0 && f.merges >= 3 { list.push((name.clone(), f.reply, f.replies, f.merge)) } } }
+    if list.is_empty() { return }
+    list.sort_by { a, b => a.3.cmp(b.3) }
+    let name_w = std.f32.min(210.0, w * 0.3)
+    let word_w = std.f32.min(250.0, w * 0.34)
+    let long = w - name_w - word_w - 24.0
+    v.col("rows", ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0..list.len() {
+            let (name, reply, replies, merge) = (list[i].0.clone(), list[i].1, list[i].2, list[i].3)
+            v.row("p-${name}", ui.Box { gap: 12.0, align: .Center, h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(c.soft) }) }) { mut v =>
+                v.on_click(Msg.Pick { repo: name.clone() })
+                v.text_box("n", fit(mut v, name, kit.bold(13.5), name_w - 8.0), .Fixed { pt: name_w }, .Hug, v.style(ui.Style { font: kit.bold(13.5), color: .Some(c.ink) }))
+                v.stack("way", ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: 28.0 } }) { mut v =>
+                    let l: Vec<ui.engine.TriInst> = []
+                    let on = light.inout((s.show.view() - 0.2 - 0.03 * i.to_f32()) / 1.0)
+                    let end = long * tens(merge) * on
+                    light.pane(mut l, 0.0, 13.0, long, 1.0, light.VIOLET, 0.25, 0.25)
+                    light.line(mut l, 0.0, 13.5, end, 13.5, 3.0, light.GREEN, 0.1, 0.7)
+                    light.glow(mut l, end, 13.5, 12.0, light.GREEN, 0.8)
+                    light.spark(mut l, end, 13.5, 3.0, light.GREEN, 1.0)
+                    if replies >= 3 { let x = long * tens(reply) * on; light.glow(mut l, x, 13.5, 12.0, light.CYAN, 0.8); light.spark(mut l, x, 13.5, 3.0, light.CYAN, 1.0) }
+                    v.tris(l)
+                }
+                kit.para(mut v, "t", "${if replies >= 3 { "answer ${github.span(reply)} · " } else { "" }}merge ${github.span(merge)}", kit.font(12.5), c.muted)
+            }
+        }
+    }
+    kit.para(mut v, "how", "Blue is the first word, green is the merge. Robots don't count as an answer. Measured on each repository's newest 100 merges and its latest activity, so slow answers can be missing.", kit.font(13.0), c.faint)
+}
+
+// ---- The whole system ----
+
+fn state_word(s: system.State) -> str { match s { .Live => "", .Test => "in testing", .Soon => "not live yet", .Done => "completed" } }
+
+/// How the repositories work together: a box for each, in groups, and the links between them.
+priv fn diagram(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    let places = system.places()
+    let links = system.links()
+    kit.card(mut v, "system", c.line, come(s, 0)) { mut v =>
+        title(mut v, c, "How 6529 fits together", "Lights run from what uses something to what it uses. Dashed links are planned or not live yet. Point at a box to follow its links, or click it to open its issues.")
+        let iw = w - 48.0
+        let row: f32 = 58.0
+        let (cw, bh): (f32, f32) = (iw / 5.0, 44.0)
+        // Rows of boxes: apps, then services next to the chain, then art next to the museum, then tools.
+        let spots: Vec<(f32, f32)> = []
+        let taken: Vec<u64> = [0u64 for _ in 0..6u64]
+        let y0: [f32; 6] = [26.0, 176.0, 176.0, 384.0, 384.0, 592.0]
+        for p in places {
+            let n = taken[p.group]
+            taken[p.group] += 1
+            let (cols, shift): (u64, f32) = match p.group { 1 => (3, 0.0), 2 => (2, 3.0), 3 => (3, 0.0), 4 => (2, 3.0), _ => (5, 0.0) }
+            spots.push(((shift + (n % cols).to_f32()) * cw + 14.0, y0[p.group] + (n / cols).to_f32() * row))
+        }
+        let bw = cw - 28.0
+        let told: Vec<str> = []
+        v.stack("map", ui.Box { h: .Fixed { pt: 716.0 } }) { mut v =>
+            let near: Vec<f32> = [kit.near(mut v, "b-${p.repo}") for p in places]
+            let any: f32 = 0.0
+            for n in near { any = std.f32.max(any, n) }
+            let b: Vec<ui.engine.TriInst> = []
+            for g in 0..6u64 {
+                let (gx, gw): (f32, f32) = match g { 1 | 3 => (0.0, cw * 3.0), 2 | 4 => (cw * 3.0, cw * 2.0), _ => (0.0, iw) }
+                let gh = (if g == 0 { 44.0 } else { 102.0 }) + 34.0
+                light.pane(mut b, gx + 4.0, y0[g] - 22.0, gw - 8.0, gh, group_light(g), 0.10, 0.04)
+            }
+            let on = light.smooth((s.show.view() - 0.4) / 0.8)
+            for l in links {
+                let (i, j) = (find_place(places, l.from), find_place(places, l.to))
+                let (ax, ay, bx, by) = (spots[i].0 + bw * 0.5, spots[i].1 + bh * 0.5, spots[j].0 + bw * 0.5, spots[j].1 + bh * 0.5)
+                let hot = std.f32.max(near[i], near[j])
+                let k = (0.17 * (1.0 - 0.75 * any) + 0.75 * hot) * on
+                // From edge to edge, a little bent so that links next to each other can be told apart.
+                let (dx, dy) = (bx - ax, by - ay)
+                let (sx, sy, ex, ey) = if dy.abs() > 30.0 { let d: f32 = if dy > 0.0 { 1.0 } else { -1.0 }; (ax, ay + d * bh * 0.5, bx, by - d * bh * 0.5) } else { let d: f32 = if dx > 0.0 { 1.0 } else { -1.0 }; (ax + d * bw * 0.5, ay, bx - d * bw * 0.5, by) }
+                let bow: f32 = if dy.abs() > 30.0 { 0.0 } else { -34.0 * std.f32.min(1.0, dx.abs() / cw - 1.0) }
+                light.bend(mut b, (sx, sy), ((sx + ex) * 0.5 + dy * 0.08, (sy + ey) * 0.5 + bow - dx * 0.05), (ex, ey), if l.soon { light.STEEL } else { group_light(places[j].group) }, k, l.soon, if l.soon { 0 } else { 5 }, s.show.drift)
+                if hot > 0.5 { told.push("${places[i].name} → ${places[j].name}: ${l.what}${if l.soon { " (not live yet)" } else { "" }}") }
+            }
+            v.stack("lights", ui.Box { h: .Fill }) { mut v => v.tris(b) }
+            for g in 0..6u64 { kit.label(mut v, "g${g}", system.GROUPS[g], (if g == 2 || g == 4 { cw * 3.0 } else { 0.0 }) + 14.0, y0[g] - 20.0, 200.0, kit.bold(12.0), group_ink(g), .Left) }
+            for i in 0..places.len() {
+                let p = places[i]
+                let (x, y) = spots[i]
+                let known = repo_at(s, p.repo).is_some()
+                let soon = p.state is .Soon | .Done
+                let style = v.style(ui.Style { radius: 10.0, squircle: true, border_w: 1.0, border: .Some(group_ink(p.group).with_alpha(if soon { 0.28 } else { 0.7 })), hover_border: .Some(c.ink), bg: .Some(ui.Color.from_rgb(0x10142a, 0.94)), hover_bg: .Some(ui.Color.from_rgb(0x25305a, 1.0)) })
+                kit.place(mut v, "b-${p.repo}", x, y, bw, bh, style) { mut v =>
+                    if known { v.on_click(Msg.Pick { repo: p.repo.clone() }) }
+                    v.describe_label(p.name)
+                    let word = state_word(p.state)
+                    let name = fit(mut v, p.name, kit.bold(13.5), bw - 12.0)
+                    kit.label(mut v, "n", name, 6.0, if word.is_empty() { 13.0 } else { 5.0 }, bw - 12.0, kit.bold(13.5), if soon { c.muted } else { c.ink }, .Center)
+                    if !word.is_empty() { kit.label(mut v, "s", word, 6.0, 22.0, bw - 12.0, kit.font(11.5), if p.state is .Done { c.faint } else { c.alert }, .Center) }
+                }
+            }
+        }
+        kit.para(mut v, "told", if told.is_empty() { "All links are listed below." } else { std.text.join(told, "  ·  ") }, kit.bold(13.5), if told.is_empty() { c.faint } else { c.ink })
+    }
+    kit.card(mut v, "links", c.line, come(s, 1)) { mut v =>
+        title(mut v, c, "Every link", "Written by hand from the repositories' own descriptions and READMEs, last checked on 29 December 2026.")
+        let half = (links.len() + 1) / 2
+        v.row("two", ui.Box { gap: 20.0 }) { mut v =>
+            for k in 0..2u64 {
+                v.col("c${k}", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    for i in k * half..std.num.min(links.len(), (k + 1) * half) {
+                        let l = links[i]
+                        kit.para(mut v, "l${i}", "${places[find_place(places, l.from)].name} → ${places[find_place(places, l.to)].name}: ${l.what}${if l.soon { " (not live yet)" } else { "" }}", kit.font(13.5), if l.soon { c.muted } else { c.ink })
+                    }
+                }
+            }
+        }
+    }
+}
+fn find_place(all: Vec<system.Place>, repo: str) -> u64 { for i in 0..all.len() { if all[i].repo == repo { return i } }; 0 }

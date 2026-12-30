@@ -49,7 +49,14 @@ void mh_drive_start(void) {
     at(5.5, ^{ picture(@"2-unknown-name"); click(560, 484); key(0, kCGEventFlagMaskCommand); });
     at(6.0, ^{ type(getenv("MEMEHELP_USER")); });
     at(6.5, ^{ key(36, 0); });
-    at(13.0, ^{ picture(@"3-my-help"); if (getenv("MEMEHELP_OPEN")) click(862, 268); });
-    at(14.5, ^{ picture(@"4-after"); [window() performClose:nil]; });
-    at(17.0, ^{ printf("window did not close\n"); fflush(stdout); _exit(9); });
+    at(13.0, ^{ picture(@"3-galaxy"); click(138, 130); });
+    at(14.5, ^{ picture(@"4-my-work"); if (getenv("MEMEHELP_OPEN")) click(862, 320); });
+    at(15.0, ^{ click(236, 130); });
+    at(16.5, ^{ click(957, 297); });
+    at(17.0, ^{ picture(@"5-repositories"); click(324, 130); });
+    at(18.5, ^{ picture(@"6-sizes"); click(180, 400); });
+    at(21.0, ^{ picture(@"7-one-repository"); click(394, 130); });
+    at(22.5, ^{ picture(@"8-charts"); click(479, 130); });
+    at(24.0, ^{ picture(@"9-how-it-fits"); [window() performClose:nil]; });
+    at(27.0, ^{ printf("window did not close\n"); fflush(stdout); _exit(9); });
 }
