@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 app="${1:-build/MemeHelp.app}"
 version="$(sed -n 's/^ *version: "\(.*\)".*/\1/p' package.blood)"
 [ -n "$version" ] || { echo 'no version in package.blood' >&2; exit 1; }
+grep -q "VERSION: str = \"$version\"" src/app.blood || { echo "src/app.blood shows another version than package.blood, $version" >&2; exit 1; }
 mkdir -p build "$app/Contents/MacOS"
 ./build.sh build -o build/memehelp --release
 strip -o "$app/Contents/MacOS/memehelp" build/memehelp
