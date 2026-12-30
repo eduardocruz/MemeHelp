@@ -1,12 +1,26 @@
-/// The app's state, and what it asks GitHub for and in which order. The screen is in screen.blood.
+/// The app's state, and what it asks GitHub for the person and in which order. What it counts about
+/// all repositories in between is in side.blood, and the screen is in screen.blood.
 namespace app
 
-/// The projects followed. One for now; the screen shows the first.
-pub const REPOS: [str; 1] = ["6529-Collections/6529-validator"]
+/// Shown next to the name. bundle.sh checks that it is the one in package.blood.
+pub const VERSION: str = "0.3.1"
+/// Whose repositories are followed.
+pub const ORG: str = "6529-Collections"
+/// The repository shown on the first run.
+const FIRST: str = "6529-validator"
 
-/// How long the screen stays before asking GitHub again by itself. Without an account GitHub
-/// answers 60 questions an hour, and one look costs 2 plus 4 for each open pull request.
+/// How long the screen stays before asking GitHub again by itself. Without an account GitHub answers
+/// 60 questions an hour. One look costs 2 plus 4 for each open pull request, up to `CLOSE_LOOKS`.
 const STALE_NS: i64 = 1800000000000
+/// How long an open pull request is not asked about again while nothing happens on it.
+const TRUST_NS: i64 = 7200000000000
+/// How many open pull requests are looked at in detail, newest first: two looks have to fit in an hour.
+pub const CLOSE_LOOKS: u64 = 6
+/// Pages of closed pull requests asked for, 100 on each.
+const PAST_PAGES: u64 = 5
+
+@derive(Eq, Copy) pub enum Tab { Galaxy, Work, Repos, Sizes, Charts, System }
+pub const TABS: [(Tab, str); 6] = [(Tab.Galaxy, "Galaxy"), (Tab.Work, "My work"), (Tab.Repos, "Repositories"), (Tab.Sizes, "Sizes"), (Tab.Charts, "Charts"), (Tab.System, "How it fits")]
 
 pub enum Msg {
     Typed { text: str }
@@ -15,22 +29,42 @@ pub enum Msg {
     Change
     /// Leaves the question about the username unanswered.
     Leave
-    /// Opens a page of the project in the browser.
+    /// Opens a page in the browser; `path` starts with the repository's name.
     Visit { path: str }
+    Turn { tab: Tab }
+    /// Shows a repository's issues.
+    Pick { repo: str }
+    Pin { repo: str }
+    /// Hides a repository in this app, or brings it back. Nothing changes on GitHub.
+    Archive { repo: str }
+    ShowArchived
+    /// Opens the map of a repository, "" for the one of all of them.
+    Map { repo: str }
+    /// Opens a folder in it, "" for the top.
+    Into { at: str }
+    /// Counts all files, or only code.
+    Every
 }
 
 /// One of the person's open pull requests.
-pub struct Mine { pull: github.Pull, standing: github.Standing }
+@derive(std.Json) pub struct Mine { pull: github.Pull, standing: github.Standing, settled: bool = false, seen_ns: i64 = 0 }
 
-/// Everything one look at GitHub brought back.
+/// What GitHub says about the person's own changes, in all repositories.
+@derive(std.Json)
 pub struct Board {
     mine: Vec<Mine> = []
+    /// Open ones past the first `CLOSE_LOOKS`.
+    more: Vec<github.Pull> = []
     /// The person's pull requests that are over, merged or not, newest first.
     over: Vec<github.Pull> = []
+    /// There are more of those than were asked for.
+    cut: bool = false
     /// Those of them merged since the app last showed them, which get a celebration.
-    fresh: Vec<u64> = []
-    leads: Vec<github.Lead> = []
+    fresh: Vec<str> = []
 }
+
+/// A name for a pull request that is good in all repositories.
+pub fn id(p: github.Pull) -> str { "${p.repo}#${p.number}" }
 
 /// How many of the person's changes are in the project.
 pub fn Board.merged(b: Board) -> u64 {
@@ -44,26 +78,61 @@ pub fn Board.yours(b: Board) -> u64 {
     for m in b.mine { if m.standing.turn is .Yours { n += 1 } }
     n
 }
-pub fn Board.is_fresh(b: Board, number: u64) -> bool {
-    for n in b.fresh { if n == number { return true } }
-    false
+pub fn Board.is_fresh(b: Board, p: github.Pull) -> bool { !b.fresh.is_empty() && b.fresh.contains(id(p)) }
+
+/// The open issues of one repository.
+@derive(std.Json) pub struct Help { repo: str, leads: Vec<github.Lead>, seen_ns: i64 }
+pub fn Help.free(h: Help) -> u64 {
+    let n: u64 = 0
+    for l in h.leads { if l.open() { n += 1 } }
+    n
 }
 
-/// The question GitHub is answering.
+/// What was on screen, kept on disk: the app opens with it, and has something to show when GitHub
+/// doesn't answer.
+@derive(std.Json)
+pub struct Last { me: str, seen_ns: i64, got_ns: i64, repos: Vec<github.Repo>, help: Vec<Help>, board: Option<Board> = .None }
+pub fn last(s: App) -> Last { Last { me: s.me.clone(), seen_ns: s.seen_ns, got_ns: s.side.got_ns, repos: s.repos.clone(), help: s.help.clone(), board: s.board.clone() } }
+/// Opens with `old`. A look follows only when it is too old.
+pub fn restore(mut s: App, move old: Last) {
+    if old.me != s.me || old.repos.is_empty() || old.seen_ns > s.now_ns { return }
+    s.repos = old.repos.clone()
+    s.repos.retain { r => github.valid_repo(r.name) }
+    s.help = old.help.clone()
+    // What was celebrated then is over.
+    if old.board is .Some(b) { s.board = .Some(Board { fresh: [], ..b.clone() }) }
+    s.seen_ns = old.seen_ns
+    s.tried_ns = old.seen_ns
+    s.side.got_ns = old.got_ns
+    s.side.tried_ns = old.got_ns
+    s.old = true
+    s.show.leave()
+}
+
+/// The question GitHub is answering for the person.
 @derive(Eq, Copy)
-pub enum Step { Rest, Who, Pulls { page: u64 }, Issues { page: u64 }, Detail { at: u64 }, Events { at: u64, page: u64 }, Checks { at: u64 }, Runs { at: u64 } }
+pub enum Step { Rest, Who, Repos { page: u64 }, Open, Past { page: u64 }, Detail { at: u64 }, Events { at: u64, page: u64 }, Checks { at: u64 }, Runs { at: u64 }, Issues { page: u64 } }
 
 /// Answers so far, kept apart until all are in: a look that fails leaves the last one on screen.
 pub struct Look {
-    pulls: Vec<github.Pull> = []
+    /// Only the issues of one repository.
+    brief: bool = false
+    /// The repository whose issues are asked for.
+    repo: str = ""
+    repos: Vec<github.Repo> = []
     issues: Vec<github.Issue> = []
-    /// The person's open pull requests.
+    /// The person's open pull requests that get a close look.
     open: Vec<github.Pull> = []
     detail: github.Detail = github.Detail {}
+    /// Every open pull request is asked about, also those where nothing seems to have happened.
+    full: bool = false
     events: Vec<github.Event> = []
     checks: Vec<github.Check> = []
     board: Board = Board {}
 }
+
+/// How many questions GitHub still answers this hour, and this minute for searches.
+pub struct Meter { left: u64, full: u64, reset_s: i64 = 0 }
 
 pub struct App {
     /// The GitHub account, as GitHub spells it; "" until one was found.
@@ -71,22 +140,47 @@ pub struct App {
     /// The screen asks for the username. Only on the first run, or to change it.
     asking: bool = false
     typed: str = ""
+    tab: Tab = .Galaxy
+    /// The repository whose issues are shown.
+    repo: str = FIRST
+    pins: Vec<str> = []
+    archived: Vec<str> = []
+    show_archived: bool = false
+    /// All repositories, the last updated first.
+    repos: Vec<github.Repo> = []
     step: Step = .Rest
-    /// `step` was sent and has no answer yet.
+    /// A question was sent and has no answer yet.
     sent: bool = false
+    /// That question is one of side.blood.
+    aside: bool = false
+    /// It is a search, which has a limit of its own.
+    searched: bool = false
     look: Look = Look {}
     board: Option<Board> = .None
+    help: Vec<Help> = []
     seen_ns: i64 = 0
     /// When a look last started, whatever came of it.
     tried_ns: i64 = 0
     now_ns: i64 = 0
     problem: str = ""
-    /// The merges already shown to this person, "none yet" before the first look.
-    known: Option<Vec<u64>> = .None
-    /// `me` or `known` changed and is not on disk yet.
+    /// When the newest merge already shown to this person was, "none yet" before the first look.
+    known: Option<str> = .None
+    /// Something in the settings changed and is not on disk yet.
     unsaved: bool = false
     /// The page to open in the browser, "" for none.
     visit: str = ""
+    /// A merge waits to be celebrated until the person's work is on screen.
+    due: bool = false
+    core: Meter = Meter { left: 60, full: 60 }
+    search: Meter = Meter { left: 10, full: 10 }
+    side: Side = Side {}
+    /// What is known about the size and the pace of each repository; kept on disk.
+    facts: Vec<Fact> = []
+    facts_unsaved: bool = false
+    /// What is on screen came from the disk; no look has succeeded yet.
+    old: bool = false
+    last_unsaved: bool = false
+    chart: Chart = Chart {}
     show: Show = Show {}
 }
 
@@ -106,6 +200,8 @@ pub struct Show {
     born: f32 = 0.0
     /// When the name flies up and the cards come in.
     left: Option<f32> = .None
+    /// When the current view was opened, "none" for the first one.
+    turned: Option<f32> = .None
     /// When a merge is celebrated.
     party: Option<f32> = .None
     /// From where a merge lights up to the middle of the ring that counts it.
@@ -126,8 +222,10 @@ pub fn Show.cheer(a: Show) -> f32 { match a.party { .Some(at) => a.since(at), .N
 pub fn Show.gather(mut a: Show) { a.born = a.t; a.left = .None }
 /// Lets the name go, once it stood long enough.
 pub fn Show.leave(mut a: Show) { if a.left.is_none() { a.left = .Some(std.f32.max(a.t, a.born + HOLD)) } }
+/// Seconds since the current view came in.
+pub fn Show.view(a: Show) -> f32 { match a.turned { .Some(at) => a.since(at), .None => a.open() - 0.5 } }
 /// Something other than drifting is going on.
-pub fn Show.busy(a: Show) -> bool { !a.still && (a.t - a.born < 2.6 || (a.open() > -3.0 && a.left.is_some() && a.open() < 3.0) || (a.party.is_some() && a.cheer() < 4.5)) }
+pub fn Show.busy(a: Show) -> bool { !a.still && ((a.turned.is_some() && a.view() < 2.5) || a.t - a.born < 2.6 || (a.open() > -3.0 && a.left.is_some() && a.open() < 3.0) || (a.party.is_some() && a.cheer() < 4.5)) }
 /// Moves on by `dt` seconds. `used` is whether the person did something, `front` whether the window is in use.
 pub fn Show.tick(mut a: Show, dt: f32, used: bool, front: bool) {
     a.t += dt
@@ -137,24 +235,90 @@ pub fn Show.tick(mut a: Show, dt: f32, used: bool, front: bool) {
     a.drift += dt * a.pace
 }
 
-pub fn repo() -> str { REPOS[0].clone() }
+/// The repository called `name`, if GitHub listed it.
+pub fn repo_at(s: App, name: str) -> Option<view github.Repo> {
+    for i in 0..s.repos.len() { if s.repos[i].name == name { return s.repos.get_view(i) } }
+    .None
+}
+pub fn help_at(s: App, name: str) -> Option<view Help> {
+    for i in 0..s.help.len() { if s.help[i].repo == name { return s.help.get_view(i) } }
+    .None
+}
+/// The repositories that aren't archived, pinned ones first, then the last updated first.
+pub fn shelf(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in s.repos { if s.pins.contains(r.name) { out.push(r.name.clone()) } }
+    for r in s.repos { if !s.pins.contains(r.name) && !s.archived.contains(r.name) { out.push(r.name.clone()) } }
+    out
+}
+
+priv fn turn(mut s: App, tab: Tab) {
+    if s.tab == tab { return }
+    s.tab = tab
+    s.show.turned = .Some(s.show.t)
+    cheer(mut s)
+}
+/// Celebrates a merge that waits for it, if its card is on screen.
+priv fn cheer(mut s: App) {
+    if !s.due || !(s.tab is .Work) || s.asking { return }
+    s.due = false
+    s.show.party = .Some(std.f32.max(s.show.t + 1.4, (s.show.left ?? 0.0) + 2.2))
+}
+
+/// Puts `name` in `list`, or takes it out.
+priv fn flip(mut list: Vec<str>, name: str) {
+    if list.contains(name) { list.retain { x => x != name } } else { list.push(name.clone()) }
+}
 
 impl ui.App<Msg> for App {
     fn draw(s: App, mut v: ui.View<Msg>) { screen(s, mut v) }
     fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
             .Typed { text } => s.typed = text.clone()
-            .Refresh => start(mut s)
+            .Refresh => { start(mut s); s.look.full = true }
             .Change => { s.asking = true; s.typed = s.me.clone(); s.problem = ""; s.show.gather() }
             .Leave => {
                 s.asking = false
                 s.typed = s.me.clone()
                 s.problem = ""
-                if s.board.is_none() { start(mut s) } else { s.show.leave() }
+                if s.repos.is_empty() { start(mut s) } else { s.show.leave() }
             }
             .Visit { path } => s.visit = path.clone()
+            .Turn { tab } => { turn(mut s, tab); if tab is .Sizes { s.chart.repo = ""; chart(mut s) } }
+            .Pick { repo } => { choose(mut s, repo); turn(mut s, .Work) }
+            .Pin { repo } => {
+                flip(mut s.pins, repo)
+                if s.pins.contains(repo) { s.archived.retain { x => x != repo } }
+                s.unsaved = true
+            }
+            .Archive { repo } => {
+                flip(mut s.archived, repo)
+                s.unsaved = true
+                if s.archived.contains(repo) {
+                    s.pins.retain { x => x != repo }
+                    if s.repo == repo { let left = shelf(s); if !left.is_empty() { choose(mut s, left[0]) } }
+                }
+                chart(mut s)
+            }
+            .ShowArchived => s.show_archived = !s.show_archived
+            .Map { repo } => { s.chart.repo = repo.clone(); s.chart.at = ""; turn(mut s, .Sizes); chart(mut s) }
+            .Into { at } => { s.chart.at = at.clone(); chart(mut s) }
+            .Every => { s.chart.every = !s.chart.every; chart(mut s) }
         }
     }
+}
+
+/// Shows the issues of `repo`, and asks for them when they aren't here yet.
+priv fn choose(mut s: App, repo: str) {
+    if s.repo != repo { s.repo = repo.clone(); s.unsaved = true }
+    if s.step is .Rest { glance(mut s) }
+}
+/// Asks for the issues of the current repository only, unless they are here and recent.
+priv fn glance(mut s: App) {
+    if help_at(s, s.repo) is .Some(h) { if s.now_ns - h.seen_ns < STALE_NS { return } }
+    s.problem = ""
+    s.look = Look { brief: true, repo: s.repo.clone() }
+    s.step = .Issues { page: 1 }
 }
 
 // ---- Asking GitHub ----
@@ -166,10 +330,10 @@ pub fn start(mut s: App) {
     s.tried_ns = s.now_ns
     s.look = Look {}
     let name = s.typed.trim()
-    if !s.asking { s.step = .Pulls { page: 1 } }
+    if !s.asking { s.step = .Repos { page: 1 } }
     else if name.is_empty() { s.problem = "Type your GitHub username." }
     else if !github.valid_name(name) { s.problem = "A GitHub username has only letters, numbers and hyphens." }
-    else if std.text.eq_ignore_ascii_case(name, s.me) { s.asking = false; s.typed = s.me.clone(); s.step = .Pulls { page: 1 } }
+    else if std.text.eq_ignore_ascii_case(name, s.me) { s.asking = false; s.typed = s.me.clone(); s.step = .Repos { page: 1 } }
     else { s.step = .Who }
 }
 
@@ -178,43 +342,50 @@ pub fn stale(s: App) -> bool { !s.asking && s.step is .Rest && s.now_ns - s.trie
 
 /// The address of the current question on api.github.com, "" when there is none.
 pub fn path(s: App) -> str {
-    let at = "/repos/${repo()}"
+    let mine = "/search/issues?per_page=100&sort=created&q=org:${ORG}+is:public+is:pr+author:${s.me}"
     match s.step {
         .Rest => ""
         .Who => "/users/${s.typed.trim()}"
-        .Pulls { page } => "${at}/pulls?state=all&per_page=100&page=${page}"
-        .Issues { page } => "${at}/issues?state=open&per_page=100&page=${page}"
-        .Detail { at: i } => "${at}/pulls/${s.look.open[i].number}"
-        .Events { at: i, page } => "${at}/issues/${s.look.open[i].number}/timeline?per_page=100&page=${page}"
-        .Checks { at: i } => "${at}/commits/${s.look.open[i].head.sha}/check-runs?per_page=100"
-        .Runs { at: i } => "${at}/actions/runs?per_page=100&head_sha=${s.look.open[i].head.sha}"
+        .Repos { page } => "/orgs/${ORG}/repos?type=public&per_page=100&page=${page}"
+        .Open => "${mine}+is:open"
+        .Past { page } => "${mine}+is:closed&page=${page}"
+        .Detail { at } => "${at_pull(s, at)}/pulls/${s.look.open[at].number}"
+        .Events { at, page } => "${at_pull(s, at)}/issues/${s.look.open[at].number}/timeline?per_page=100&page=${page}"
+        .Checks { at } => "${at_pull(s, at)}/commits/${sha(s)}/check-runs?per_page=100"
+        .Runs { at } => "${at_pull(s, at)}/actions/runs?per_page=100&head_sha=${sha(s)}"
+        .Issues { page } => "/repos/${ORG}/${s.look.repo}/issues?state=open&per_page=100&page=${page}"
     }
 }
+priv fn at_pull(s: App, i: u64) -> str { "/repos/${ORG}/${s.look.open[i].repo}" }
+priv fn sha(s: App) -> str { match s.look.detail.head { .Some(h) => h.sha.clone(), .None => "" } }
 
-/// Takes GitHub's answer in. `status` is 0 when it was not reached; `reset_s` is when the hourly
-/// limit starts over, if it ran out.
+/// Takes GitHub's answer in. `status` is 0 when it was not reached; `reset_s` is when the limit
+/// starts over, if it ran out.
 pub fn answered(mut s: App, status: i32, body: [u8], reset_s: i64) {
-    s.sent = false
     if status != 200i32 {
         s.problem = if status == 0i32 { "GitHub could not be reached. Check your internet connection." }
             else if status == 404i32 && s.step is .Who { "There is no GitHub account called ${s.typed.trim()}." }
             else if status == 429i32 || status == 403i32 { limited(s, reset_s) }
             else { "GitHub answered with an error (${status}). Try again in a few minutes." }
-        s.step = .Rest
-        if !s.asking { s.show.leave() }
+        stop(mut s)
         return
     }
     if (try take(mut s, body)) is .Err(_) {
         s.problem = "GitHub's answer could not be read."
-        s.step = .Rest
-        if !s.asking { s.show.leave() }
+        stop(mut s)
     }
+}
+priv fn stop(mut s: App) {
+    s.step = .Rest
+    if s.asking { return }
+    s.show.leave()
+    if s.seen_ns > 0 && !s.repos.is_empty() { s.problem.push(" What you see is from ${github.span(github.minutes(s.seen_ns, s.now_ns))} ago.") }
 }
 
 priv fn limited(s: App, reset_s: i64) -> str {
     let left = reset_s - s.now_ns / 1000000000
     let when = if reset_s > 0 && left > 0 { "in ${github.count((left / 60 + 1).to_u64(), "minute")}" } else { "in a few minutes" }
-    "GitHub limits how often it can be asked without an account. Try again ${when}."
+    "GitHub limits how often it can be asked. Try again ${when}."
 }
 
 /// Reads the answer to the current question and moves to the next one.
@@ -230,20 +401,40 @@ priv fn take(mut s: App, body: [u8]) fails { std.json.Bad } {
             // The old board shows someone else's work.
             s.board = .None
             s.known = .None
-            s.step = .Pulls { page: 1 }
+            s.due = false
+            s.step = .Repos { page: 1 }
         }
-        .Pulls { page } => {
-            let got = std.json.decode_bytes<Vec<github.Pull>>(body)?
+        .Repos { page } => {
+            let got = std.json.decode_bytes<Vec<github.Repo>>(body)?
             let full = got.len() == 100
-            for p in got { if p.state == "open" && github.is_by(p, s.me) { s.look.open.push(p.clone()) } }
-            s.look.pulls.append_move(move got)
-            s.step = if full { .Pulls { page: page + 1 } } else { .Issues { page: 1 } }
+            for r in got { if github.valid_repo(r.name) { s.look.repos.push(r.clone()) } }
+            if full { s.step = .Repos { page: page + 1 }; return }
+            s.repos = std.mem.replace(mut s.look.repos, [])
+            // Times are all UTC in the same form, so their order is the order of the text.
+            s.repos.sort_by { a, b => std.text.cmp(b.pushed_at ?? "", a.pushed_at ?? "") }
+            if repo_at(s, s.repo).is_none() { let left = shelf(s); if !left.is_empty() { s.repo = left[0].clone() } }
+            chart(mut s)
+            // The galaxy needs no more than this.
+            if s.me.is_empty() { s.show.leave(); issues(mut s) } else { s.step = .Open }
         }
-        .Issues { page } => {
-            let got = std.json.decode_bytes<Vec<github.Issue>>(body)?
-            let full = got.len() == 100
-            s.look.issues.append_move(move got)
-            if full { s.step = .Issues { page: page + 1 } } else { next(mut s, 0) }
+        .Open => {
+            let got = std.json.decode_bytes<github.Found>(body)?
+            for i in got.items {
+                let p = github.pull_of(i)
+                if !github.valid_repo(p.repo) { continue }
+                if s.look.open.len() < CLOSE_LOOKS { s.look.open.push(move p) } else { s.look.board.more.push(move p) }
+            }
+            s.step = .Past { page: 1 }
+        }
+        .Past { page } => {
+            let got = std.json.decode_bytes<github.Found>(body)?
+            for i in got.items { let p = github.pull_of(i); if github.valid_repo(p.repo) { s.look.board.over.push(move p) } }
+            let more = got.total_count > page * 100 && got.items.len() == 100
+            if more && page < PAST_PAGES { s.step = .Past { page: page + 1 } } else { s.look.board.cut = more
+                // A merge to celebrate comes on screen together with everything else.
+                if !merged_since(s) { s.show.leave() }
+                next(mut s, 0)
+            }
         }
         .Detail { at } => {
             s.look.detail = std.json.decode_bytes<github.Detail>(body)?
@@ -264,66 +455,115 @@ priv fn take(mut s: App, body: [u8]) fails { std.json.Bad } {
         .Runs { at } => {
             let got = std.json.decode_bytes<github.Runs>(body)?
             let standing = github.standing(s.me, s.look.detail, s.look.events, s.look.checks, got.workflow_runs)
-            s.look.board.mine.push(Mine { pull: s.look.open[at].clone(), standing: move standing })
+            let settled = s.look.detail.mergeable is .Some(_)
+            for c in s.look.checks { if (c.status ?? "") != "completed" { settled = false } }
+            s.look.board.mine.push(Mine { pull: s.look.open[at].clone(), standing: move standing, settled, seen_ns: s.now_ns })
             next(mut s, at + 1)
+        }
+        .Issues { page } => {
+            let got = std.json.decode_bytes<Vec<github.Issue>>(body)?
+            let full = got.len() == 100
+            s.look.issues.append_move(move got)
+            if full { s.step = .Issues { page: page + 1 } } else { done(mut s) }
         }
     }
 }
 
-/// Goes on to the person's open pull request `at`, or ends the look when there are no more.
+priv fn issues(mut s: App) { s.look.repo = s.repo.clone(); s.step = .Issues { page: 1 } }
+
+/// Goes on to the person's open pull request `at`, or to the issues when there are no more.
 priv fn next(mut s: App, at: u64) {
-    if at < s.look.open.len() { s.step = .Detail { at }; return }
-    let look = std.mem.replace(mut s.look, Look {})
-    let board = Board { leads: github.leads(look.issues, look.pulls, repo()) }
-    // What needs the person comes first.
-    for m in look.board.mine { if m.standing.turn is .Yours { board.mine.push(m.clone()) } }
-    for m in look.board.mine { if m.standing.turn is .Theirs { board.mine.push(m.clone()) } }
-    for p in look.pulls { if p.state != "open" && github.is_by(p, s.me) { board.over.push(p.clone()) } }
-    let party = false
-    if !s.me.is_empty() {
-        let merged: Vec<u64> = [p.number for p in board.over if p.merged_at.is_some()]
-        match s.known {
-            // The first look: what was merged before is no news.
-            .None => s.unsaved = true
-            .Some(old) => {
-                for n in merged {
-                    let seen = false
-                    for o in old { if o == n { seen = true } }
-                    if !seen { board.fresh.push(n) }
-                }
-                if !board.fresh.is_empty() { s.unsaved = true }
-            }
-        }
-        s.known = .Some(move merged)
-        // Yesterday's news stays on screen until the app closes, without a second celebration.
-        if board.fresh.is_empty() { if s.board is .Some(old) { board.fresh = old.fresh.clone() } }
-        else { party = true }
+    for i in at..s.look.open.len() {
+        let .Some(old) = same(s, s.look.open[i]) else { s.step = .Detail { at: i }; return }
+        s.look.board.mine.push(old)
     }
-    s.show.leave()
-    if party { s.show.party = .Some(std.f32.max(s.show.t + 0.3, (s.show.left ?? 0.0) + 2.2)) }
-    s.board = .Some(move board)
-    s.seen_ns = s.now_ns
+    issues(mut s)
+}
+/// What the last look found about `p`, if nothing happened on it since. Checks and conflicts can
+/// change without a trace there, so that is good for a while only, and never after a Refresh.
+priv fn same(s: App, p: github.Pull) -> Option<Mine> {
+    if s.look.full { return .None }
+    let .Some(b) = s.board else { return .None }
+    for m in b.mine { if id(m.pull) == id(p) && m.settled && !p.updated_at.is_empty() && m.pull.updated_at == p.updated_at && s.now_ns - m.seen_ns < TRUST_NS { return .Some(m.clone()) } }
+    .None
+}
+/// This look found a merge that this person has not seen.
+priv fn merged_since(s: App) -> bool {
+    let .Some(old) = s.known else { return false }
+    for p in s.look.board.over { if p.merged_at is .Some(at) { if std.text.cmp(at, old) is .Greater { return true } } }
+    false
+}
+
+/// Keeps the open issues of one repository.
+pub fn keep(mut s: App, repo: str, move leads: Vec<github.Lead>) {
+    s.help.retain { h => h.repo != repo }
+    // Their texts were only needed to find out who works on what.
+    for i in 0..leads.len() { leads[i].issue.body = .None }
+    s.help.push(Help { repo: repo.clone(), leads: move leads, seen_ns: s.now_ns })
+}
+
+/// Ends a look: everything it brought goes on screen at once.
+priv fn done(mut s: App) {
+    let look = std.mem.replace(mut s.look, Look {})
+    keep(mut s, look.repo, github.leads(look.issues, "${ORG}/${look.repo}"))
     s.step = .Rest
+    if !look.brief { news(mut s, look.board) }
+    s.show.leave()
+    // Another repository may have been picked in the meantime.
+    if s.repo != look.repo { glance(mut s) }
+}
+
+/// Puts the person's changes on screen, and finds what was merged since the last time.
+priv fn news(mut s: App, got: Board) {
+    s.seen_ns = s.now_ns
+    s.last_unsaved = true
+    let was_old = std.mem.replace(mut s.old, false)
+    if s.me.is_empty() { return }
+    let board = Board { more: got.more.clone(), over: got.over.clone(), cut: got.cut }
+    // What needs the person comes first.
+    for m in got.mine { if m.standing.turn is .Yours { board.mine.push(m.clone()) } }
+    for m in got.mine { if m.standing.turn is .Theirs { board.mine.push(m.clone()) } }
+    let last = (s.known ?? "").clone()
+    for p in board.over {
+        let .Some(at) = p.merged_at else { continue }
+        // The first look: what was merged before is no news.
+        if s.known is .Some(old) { if std.text.cmp(at, old) is .Greater { board.fresh.push(id(p)) } }
+        if std.text.cmp(at, last) is .Greater { last = at.clone() }
+    }
+    if (s.known ?? "-") != last { s.unsaved = true }
+    s.known = .Some(last.clone())
+    // Yesterday's news stays on screen until the app closes, without a second celebration.
+    if board.fresh.is_empty() { if s.board is .Some(old) { board.fresh = old.fresh.clone() } }
+    else {
+        s.due = true
+        // On the way in, the news comes before the galaxy.
+        if s.board.is_none() { s.tab = .Work } else if was_old && s.show.turned.is_none() { turn(mut s, .Work) }
+    }
+    s.board = .Some(move board)
+    s.show.leave()
+    cheer(mut s)
 }
 
 /// The state of everything in one line.
-pub fn summary(s: App, b: Board) -> str {
-    let (yours, all) = (b.yours(), b.mine.len())
-    let theirs = all - yours
+pub fn summary(s: App) -> str {
     if s.me.is_empty() {
-        let free: u64 = 0
-        for l in b.leads { if l.open() { free += 1 } }
+        let .Some(h) = help_at(s, s.repo) else { return "${github.count(s.repos.len(), "project")} to help with." }
+        let free = h.free()
         return "${github.count(free, "issue")} with nobody on ${if free == 1 { "it" } else { "them" }} yet."
     }
+    // Never empty: the buttons below would move when the line arrives.
+    let .Some(b) = s.board else { return if s.step is .Rest { "Your changes could not be loaded." } else { "Asking GitHub about your changes…" } }
+    let (yours, all) = (b.yours(), b.mine.len())
+    let theirs = all - yours
     let wait = if theirs == 0 { "" } else if theirs == 1 { " 1 change is waiting on them." } else { " ${theirs} changes are waiting on them." }
     if yours > 0 { "${github.count(yours, "change")} need${if yours == 1 { "s" } else { "" }} you.${wait}" }
     else if all > 0 { "Nothing needs you right now.${wait}" }
     else { "Nothing needs you right now. Pick an issue to help with." }
 }
 
-/// The part of a github.com address after the project, or `other` when it leads anywhere else.
+/// The part of a github.com address after the organization, or `other` when it leads anywhere else.
 pub fn within(link: str, other: str) -> str {
-    let root = "https://github.com/${repo()}/"
+    let root = "https://github.com/${ORG}/"
     if link.starts_with(root) { std.text.from_utf8_lossy(std.bytes.of_str(link)[root.len()..link.len()]) } else { other.clone() }
 }
 
@@ -332,8 +572,7 @@ pub fn aim(mut s: App, w: ui.Scene<Msg>) {
     let .Some(b) = s.board else { return }
     if b.fresh.is_empty() { return }
     let root = ui.key("root").child("page").child("w")
-    let wide = root.child("two").child("mine")
-    for side in [wide, root.child("mine")] {
+    for side in [root.child("two").child("mine"), root.child("mine")] {
         let .Some(from) = w.rect_of(side.child("p${b.fresh[0]}").child("path")) else { continue }
         let .Some(to) = w.rect_of(side.child("record").child("count").child("ring")) else { continue }
         s.show.hop = .Some((to.x + to.w * 0.5 - (from.x + from.w - 40.0), to.y + to.h * 0.5 - (from.y + 30.0)))

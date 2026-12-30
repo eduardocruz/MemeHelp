@@ -1,39 +1,57 @@
-/// What GitHub says about one repository, and what it means for the person helping. No network and
+/// What GitHub says about the repositories, and what it means for the person helping. No network and
 /// no screen here: text comes in, answers go out.
 namespace github
 
 @derive(std.Json) pub struct User { login: str }
 @derive(std.Json) pub struct Head { sha: str }
 
+/// One repository in GitHub's list.
 @derive(std.Json)
-pub struct Pull {
-    number: u64
-    title: str
-    state: str
-    created_at: str
-    head: Head
-    body: Option<str> = .None
-    user: Option<User> = .None
-    merged_at: Option<str> = .None
-    draft: Option<bool> = .None
+pub struct Repo {
+    name: str
+    description: Option<str> = .None
+    /// When code last arrived. GitHub's `updated_at` also moves when only the description changes.
+    pushed_at: Option<str> = .None
+    archived: Option<bool> = .None
+    default_branch: Option<str> = .None
 }
 
-/// Only its presence matters: GitHub lists pull requests among the issues and marks them with this.
-@derive(std.Json) pub struct Mark { url: Option<str> = .None }
+/// Its presence marks a pull request: GitHub lists those among the issues.
+@derive(std.Json) pub struct Mark { url: Option<str> = .None, merged_at: Option<str> = .None }
 
+/// An issue or a pull request, as GitHub lists and finds them.
 @derive(std.Json)
 pub struct Issue {
     number: u64
     title: str
     created_at: str
+    updated_at: Option<str> = .None
     comments: u64
+    state: Option<str> = .None
     user: Option<User> = .None
     assignees: Option<Vec<User>> = .None
+    body: Option<str> = .None
     pull_request: Option<Mark> = .None
+    repository_url: Option<str> = .None
+}
+@derive(std.Json) pub struct Found { total_count: u64, items: Vec<Issue> }
+
+/// One of the person's pull requests.
+@derive(std.Json) pub struct Pull { repo: str, number: u64, title: str, open: bool, created_at: str, updated_at: str = "", merged_at: Option<str> = .None }
+
+/// The name of the repository an issue GitHub found belongs to, "" when it doesn't say.
+pub fn repo_of(i: Issue) -> str {
+    let url = i.repository_url ?? ""
+    let at = try { std.text.rfind(url, "/")? } catch { _ => return "" }
+    url[at + 1..url.len()].clone()
+}
+pub fn pull_of(i: Issue) -> Pull {
+    let merged: Option<str> = match i.pull_request { .Some(m) => m.merged_at.clone(), .None => .None }
+    Pull { repo: repo_of(i), number: i.number, title: i.title.clone(), open: i.state == .Some("open"), created_at: i.created_at.clone(), updated_at: (i.updated_at ?? "").clone(), merged_at: merged }
 }
 
 /// GitHub works `mergeable` out in the background: absent means it doesn't know yet.
-@derive(std.Json) pub struct Detail { mergeable: Option<bool> = .None, draft: Option<bool> = .None }
+@derive(std.Json) pub struct Detail { mergeable: Option<bool> = .None, draft: Option<bool> = .None, head: Option<Head> = .None }
 
 @derive(std.Json) pub struct Stamp { date: str }
 
@@ -54,12 +72,13 @@ pub struct Event {
 @derive(std.Json) pub struct Checks { check_runs: Vec<Check> }
 @derive(std.Json) pub struct Runs { workflow_runs: Vec<Check> }
 
-@derive(Eq, Copy) pub enum Turn { Yours, Theirs }
+@derive(Eq, Copy, std.Json) pub enum Turn { Yours, Theirs }
 
 /// How far a change has come: the stops drawn on its card.
-@derive(Eq, Copy) pub enum Stop { Checks, Review, Merged }
+@derive(Eq, Copy, std.Json) pub enum Stop { Checks, Review, Merged }
 
 /// Where one of the person's open pull requests stands.
+@derive(std.Json)
 pub struct Standing {
     turn: Turn
     /// What has to happen next, in a sentence.
@@ -70,9 +89,12 @@ pub struct Standing {
     /// What the button says, and the page on github.com it opens; "" for the pull request itself.
     action: str
     link: str
+    /// When someone else first wrote or reviewed, "" when nobody did.
+    replied: str = ""
 }
 
 /// An open issue and the open pull requests that name it.
+@derive(std.Json)
 pub struct Lead {
     issue: Issue
     pulls: Vec<u64>
@@ -87,12 +109,17 @@ pub fn login(u: Option<User>) -> str { match u { .Some(x) => x.login.clone(), .N
 /// GitHub ends the login of every app with "[bot]".
 priv fn is_bot(name: str) -> bool { name.ends_with("[bot]") }
 
-pub fn is_by(p: Pull, me: str) -> bool { !me.is_empty() && std.text.eq_ignore_ascii_case(login(p.user), me) }
-
 /// Whether `name` could be a GitHub account: it becomes part of an address.
 pub fn valid_name(name: str) -> bool {
     if name.is_empty() || name.len() > 39 { return false }
     for i in 0..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != 45u8 { return false } }
+    true
+}
+
+/// Whether `name` could be a repository: it becomes part of an address and of a file name.
+pub fn valid_repo(name: str) -> bool {
+    if name.is_empty() || name.len() > 100 || name == "." || name == ".." { return false }
+    for i in 0..name.len() { let b = name.byte(i); if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false } }
     true
 }
 
@@ -117,16 +144,17 @@ priv fn named_by(text: str, what: str, owner: str) -> bool {
     false
 }
 
-/// The open issues, those nobody is on first, each with the open pull requests that name it.
-pub fn leads(issues: Vec<Issue>, pulls: Vec<Pull>, repo: str) -> Vec<Lead> {
+/// The issues among `all` that are open, those nobody is on first, each with the pull requests
+/// among them that name it.
+pub fn leads(all: Vec<Issue>, repo: str) -> Vec<Lead> {
     let free: Vec<Lead> = []
     let taken: Vec<Lead> = []
-    for i in issues {
+    for i in all {
         if i.pull_request.is_some() { continue }
         let on: Vec<u64> = []
-        for p in pulls { if p.state == "open" && (names(p.title, repo, i.number) || names(p.body ?? "", repo, i.number)) { on.push(p.number) } }
+        for p in all { if p.pull_request.is_some() && (names(p.title, repo, i.number) || names(p.body ?? "", repo, i.number)) { on.push(p.number) } }
         on.sort()
-        let people = match i.assignees { .Some(all) => std.text.join([u.login.clone() for u in all], ", "), .None => "" }
+        let people = match i.assignees { .Some(who) => std.text.join([u.login.clone() for u in who], ", "), .None => "" }
         let lead = Lead { issue: i.clone(), pulls: move on, taken_by: move people }
         if lead.open() { free.push(move lead) } else { taken.push(move lead) }
     }
@@ -144,6 +172,7 @@ pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>,
     let wants_change = ""
     let approved_by = ""
     let seen = false
+    let replied = ""
     for e in events {
         let what = e.event ?? ""
         let who = if what == "reviewed" || what == "commented" { login(e.user) } else { login(e.actor) }
@@ -155,6 +184,7 @@ pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>,
         }
         if !talk || who.is_empty() || is_bot(who) { continue }
         seen = true
+        if replied.is_empty() || std.text.cmp(when, replied) is .Less { replied = when.clone() }
         let verdict = std.text.lower(e.state ?? "")
         if what == "reviewed" && verdict == "approved" {
             approved_by = who.clone()
@@ -198,14 +228,63 @@ pub fn standing(me: str, detail: Detail, events: Vec<Event>, checks: Vec<Check>,
         else if seen { (Turn.Theirs, "You answered the last message. Waiting for a review.", see, "") }
         else { (Turn.Theirs, "Waiting for a first review.", see, "") }
     let stop = if failed > 0 || going > 0 || held > 0 { Stop.Checks } else { Stop.Review }
-    Standing { turn, next: move next, checks: move line, stop, action: move action, link: move link }
+    Standing { turn, next: move next, checks: move line, stop, action: move action, link: move link, replied: move replied }
 }
 
 pub fn count(n: u64, what: str) -> str { if n == 1 { "1 ${what}" } else { "${n} ${what}s" } }
 
 /// "3 days ago", from a GitHub time and the clock.
 pub fn ago(when: str, now_ns: i64) -> str {
-    let then = try { std.time.parse_rfc3339(when)? } catch { _ => return "" }
-    let mins = if now_ns > then.ns { ((now_ns - then.ns) / 60000000000).to_u64() } else { 0u64 }
-    if mins == 0 { "just now" } else if mins < 60 { "${count(mins, "minute")} ago" } else if mins < 1440 { "${count(mins / 60, "hour")} ago" } else { "${count(mins / 1440, "day")} ago" }
+    let then = when_ns(when)
+    if then == 0 { return "" }
+    let mins = minutes(then, now_ns)
+    if mins == 0 { "just now" } else { "${span(mins)} ago" }
+}
+/// "3 days", from minutes.
+pub fn span(mins: u64) -> str {
+    if mins < 60 { count(mins, "minute") } else if mins < 1440 { count(mins / 60, "hour") } else { count(mins / 1440, "day") }
+}
+/// A GitHub time in nanoseconds, 0 when it isn't one.
+pub fn when_ns(when: str) -> i64 { try { std.time.parse_rfc3339(when)?.ns } catch { _ => 0i64 } }
+/// Whole minutes from one time to a later one.
+pub fn minutes(from: i64, to: i64) -> u64 { if to > from { ((to - from) / 60000000000).to_u64() } else { 0u64 } }
+
+// ---- How fast a repository answers ----
+
+/// The middle one of `all`, 0 for none.
+pub fn middle(all: Vec<u64>) -> u64 {
+    let v = all.clone()
+    v.sort()
+    if v.is_empty() { 0 } else { v[v.len() / 2] }
+}
+
+/// Something that happened in a repository. What is present says which kind of thing it was.
+@derive(std.Json) pub struct About { number: u64, pull_request: Option<Mark> = .None }
+@derive(std.Json) pub struct Payload { action: Option<str> = .None, issue: Option<About> = .None, pull_request: Option<About> = .None, comment: Option<Mark> = .None, review: Option<Mark> = .None }
+@derive(std.Json) pub struct Deed { created_at: str, actor: Option<User> = .None, payload: Payload }
+
+/// How long each pull request opened during `deeds` (newest first) waited for the first word of
+/// another person, in minutes. Those still waiting are left out.
+pub fn replies(deeds: Vec<Deed>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..deeds.len() {
+        let d = deeds[deeds.len() - 1 - i]
+        let .Some(p) = d.payload.pull_request else { continue }
+        if d.payload.action != .Some("opened") || d.payload.comment.is_some() || d.payload.review.is_some() { continue }
+        let author = login(d.actor)
+        let from = when_ns(d.created_at)
+        for j in 0..deeds.len() {
+            let e = deeds[deeds.len() - 1 - j]
+            let on = match e.payload.pull_request {
+                .Some(q) => q.number == p.number
+                .None => match e.payload.issue { .Some(q) => q.number == p.number && q.pull_request.is_some(), .None => false }
+            }
+            if !on || (e.payload.comment.is_none() && e.payload.review.is_none()) { continue }
+            let who = login(e.actor)
+            if who.is_empty() || is_bot(who) || who == author { continue }
+            out.push(minutes(from, when_ns(e.created_at)))
+            break
+        }
+    }
+    out
 }

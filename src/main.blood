@@ -6,13 +6,23 @@ pub extern service Native {
     fn fetch(path: [u8]) -> i32 = "mh_fetch"
     fn fetch_state() -> i32 = "mh_fetch_state"
     fn fetch_status() -> i32 = "mh_fetch_status"
+    fn fetch_left() -> i32 = "mh_fetch_left"
     fn fetch_reset() -> i64 = "mh_fetch_reset"
     fn fetch_len() -> u64 = "mh_fetch_len"
     fn fetch_take(mut out: [u8]) -> u64 = "mh_fetch_take"
     fn still() -> i32 = "mh_still"
 }
 
-@derive(std.Json) pub struct Settings { user: str, merged: Option<Vec<u64>> = .None }
+@derive(std.Json)
+pub struct Settings {
+    user: str
+    /// When the newest merge already shown was.
+    merged_until: Option<str> = .None
+    repo: Option<str> = .None
+    pins: Option<Vec<str>> = .None
+    archived: Option<Vec<str>> = .None
+}
+@derive(std.Json) priv struct Facts { facts: Vec<Fact> }
 
 /// Settings are in `$MEMEHELP_DIR`, or where macOS keeps an app's files.
 pub fn main() {
@@ -24,7 +34,8 @@ pub fn main() {
 
 pub fn run(dir: str) needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, ui.desktop.Host } {
     let old = saved(dir)
-    let s = App { me: old.user.clone(), known: old.merged.clone(), now_ns: std.time.wall_ns() }
+    let s = App { me: old.user.clone(), known: old.merged_until.clone(), pins: old.pins ?? [], archived: old.archived ?? [], facts: kept(dir), now_ns: std.time.wall_ns() }
+    if old.repo is .Some(name) { s.repo = name.clone() }
     s.typed = s.me.clone()
     s.asking = s.me.is_empty()
     s.show.still = Native.still() != 0i32
@@ -32,13 +43,16 @@ pub fn run(dir: str) needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, u
     if !sh.is_open() { return }
     let quiet = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events = std.buf.filled<ui.engine.HostEvent>(16, quiet)
-    let w = ui.Scene.open<Msg>(2048, 1120.0, 800.0)
-    if !s.asking { start(mut s) }
+    let w = ui.Scene.open<Msg>(8192, 1120.0, 800.0)
+    if !s.asking {
+        if before(dir) is .Some(old) { restore(mut s, old.clone()) }
+        if s.repos.is_empty() { start(mut s) }
+    }
     let last = std.time.wall_ns()
     let front = true
     loop {
         // Fast while something moves, half as often for what only drifts, and hardly at all at rest.
-        let wait: u64 = if s.show.busy() { 8 } else if s.show.pace > 0.0 { 33 } else if s.step is .Rest { 500 } else { 50 }
+        let wait: u64 = if s.show.busy() { 8 } else if s.show.pace > 0.0 { 33 } else if s.step is .Rest && !s.sent { 500 } else { 50 }
         for i in 0..16u64 { events[i] = quiet }
         let open = { let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 16u64); sh.poll_inputs(wait, mut into, mut w, mut s, ui.OutlineText { advance: 8.5 }) }
         if !open { break }
@@ -71,7 +85,7 @@ pub fn work(mut s: App, dir: str) -> bool needs { Native, std.sys.Fs, std.sys.Cl
     let changed = now / 60000000000 != s.now_ns / 60000000000
     s.now_ns = now
     if !s.visit.is_empty() {
-        let page = "https://github.com/${repo()}/${s.visit}"
+        let page = "https://github.com/${ORG}/${s.visit}"
         s.visit = ""
         if (try ui.desktop.Host.open_url(page)) is .Err(_) { s.problem = "The browser could not be opened. The page is ${page}" }
         changed = true
@@ -80,15 +94,44 @@ pub fn work(mut s: App, dir: str) -> bool needs { Native, std.sys.Fs, std.sys.Cl
     if s.sent && Native.fetch_state() == 2i32 {
         let size = Native.fetch_len()
         let room = std.buf.filled<u8>(std.num.max(size, 1u64), 0u8)
-        let (status, reset) = (Native.fetch_status(), Native.fetch_reset())
+        let (status, left, reset) = (Native.fetch_status(), Native.fetch_left(), Native.fetch_reset())
         let n = { let out: [u8] = std.buf.slice_mut<u8>(mut room, 0u64, room.len()); Native.fetch_take(mut out) }
-        answered(mut s, status, room.view_of()[0u64..n], reset)
+        // -1: GitHub didn't say.
+        if left >= 0i32 { metered(mut s, s.searched, left.to_u64(), reset) }
+        s.sent = false
+        let out = if left == 0i32 { reset } else { 0i64 }
+        if s.aside { answered_aside(mut s, status, room.view_of()[0u64..n], out) } else { answered(mut s, status, room.view_of()[0u64..n], out) }
         changed = true
     }
-    if !(s.step is .Rest) && !s.sent && Native.fetch(std.bytes.of_str(path(s))) != 0i32 { s.sent = true; changed = true }
+    if !s.sent {
+        let ask = question(mut s)
+        if !ask.is_empty() && Native.fetch(std.bytes.of_str(ask)) != 0i32 { s.sent = true; s.searched = ask.starts_with("/search/"); changed = true }
+    }
+    if !s.chart.load.is_empty() {
+        let name = std.mem.replace(mut s.chart.load, "")
+        let text: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "files/${name}.txt"))
+        match text {
+            .Some(t) => { let (all, cut) = sizes.read(t); loaded(mut s, name, move all, cut) }
+            .None => s.chart.lack = move name
+        }
+        changed = true
+    }
+    if s.chart.store is .Some((name, text)) {
+        // Without the file GitHub is simply asked again.
+        let _ = try put(std.path.join(dir, "files"), "${name}.txt", text)
+        s.chart.store = .None
+    }
+    if s.last_unsaved {
+        s.last_unsaved = false
+        let _ = try put(dir, "last.json", std.json.encode(last(s)))
+    }
+    if s.facts_unsaved {
+        s.facts_unsaved = false
+        let _ = try put(dir, "facts.json", std.json.encode(Facts { facts: s.facts.clone() }))
+    }
     if s.unsaved {
         s.unsaved = false
-        if (try save(dir, s)) is .Err(_) { s.problem = "Your username could not be saved, so it will be asked for again next time." }
+        if (try save(dir, s)) is .Err(_) { s.problem = "Your username, pins and archive could not be saved, so they will be gone next time." }
     }
     changed
 }
@@ -97,10 +140,23 @@ priv fn saved(dir: str) -> Settings needs { std.sys.Fs } {
     let none = Settings { user: "" }
     let text = try { std.sys.Fs.read_text(std.path.join(dir, "settings.json"))? } catch { _ => return none }
     let old = try { std.json.decode<Settings>(text)? } catch { _ => return none }
-    if github.valid_name(old.user) { old } else { none }
+    if !github.valid_name(old.user) { old.user = "" }
+    if old.repo is .Some(name) { if !github.valid_repo(name) { old.repo = .None } }
+    old
+}
+priv fn kept(dir: str) -> Vec<Fact> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "facts.json"))? } catch { _ => return [] }
+    try { std.json.decode<Facts>(text)?.facts.clone() } catch { _ => [] }
+}
+priv fn before(dir: str) -> Option<Last> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "last.json"))? } catch { _ => return .None }
+    try { .Some(std.json.decode<Last>(text)?) } catch { _ => .None }
+}
+priv fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, name), text)?
 }
 
 priv fn save(dir: str, s: App) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(dir)?
-    std.sys.write_text(std.path.join(dir, "settings.json"), std.json.encode(Settings { user: s.me.clone(), merged: s.known.clone() }))?
+    put(dir, "settings.json", std.json.encode(Settings { user: s.me.clone(), merged_until: s.known.clone(), repo: .Some(s.repo.clone()), pins: .Some(s.pins.clone()), archived: .Some(s.archived.clone()) }))?
 }

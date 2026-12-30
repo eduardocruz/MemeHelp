@@ -1,4 +1,5 @@
-/// The one screen. It is drawn from the state alone; `Show` says how far each movement is.
+/// The frame around every view, and the view of the person's work. All is drawn from the state alone;
+/// `Show` says how far each movement is. The other views are in views.blood.
 namespace app
 
 /// The widest the page gets, and from where on it has two columns.
@@ -10,7 +11,7 @@ const TITLE_W: f32 = 166.0
 const RING: f32 = 156.0
 
 /// How far card `i` has come in.
-fn come(s: App, i: u64) -> f32 { light.spring(s.show.open() - 0.5 - 0.13 * std.num.min(i, 8u64).to_f32()) }
+fn come(s: App, i: u64) -> f32 { light.spring(s.show.view() - 0.13 * std.num.min(i, 8u64).to_f32()) }
 
 pub fn screen(s: App, mut v: ui.View<Msg>) {
     let c = kit.ink()
@@ -30,17 +31,26 @@ pub fn screen(s: App, mut v: ui.View<Msg>) {
         else if open > 0.0 {
             v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 24.0, top: 34.0, right: 24.0, bottom: 40.0 } }) { mut v =>
                 v.col("w", ui.Box { w: .Fixed { pt: page }, gap: GAP }) { mut v =>
-                    head(mut v, s, c)
-                    if s.board is .Some(b) {
+                    head(mut v, s, c, page)
+                    match s.tab {
+                        .Galaxy => galaxy(mut v, s, c, page, std.f32.max(440.0, h - 262.0))
+                        .Repos => shelves(mut v, s, c, page)
+                        .Sizes => map(mut v, s, c, page, std.f32.max(420.0, h - (if s.chart.repo.is_empty() { 300.0 } else { 345.0 })))
+                        .Charts => charts(mut v, s, c, page)
+                        .System => diagram(mut v, s, c, page)
+                        .Work => {
+                        let b = s.board ?? Board {}
+                        picks(mut v, s, c, page)
                         if w >= WIDE {
                             let side = (page - GAP) * 0.52
                             v.row("two", ui.Box { gap: GAP }) { mut v =>
                                 v.col("mine", ui.Box { w: .Fixed { pt: side }, gap: GAP }) { mut v => mine(mut v, s, b, c, side) }
-                                v.col("leads", ui.Box { w: .Fill }) { mut v => leads(mut v, s, b, c) }
+                                v.col("leads", ui.Box { w: .Fill }) { mut v => leads(mut v, s, c) }
                             }
                         } else {
                             v.col("mine", ui.Box { gap: GAP }) { mut v => mine(mut v, s, b, c, page) }
-                            v.col("leads", ui.Box {}) { mut v => leads(mut v, s, b, c) }
+                            v.col("leads", ui.Box {}) { mut v => leads(mut v, s, c) }
+                        }
                         }
                     }
                 }
@@ -79,27 +89,44 @@ priv fn welcome(mut v: ui.View<Msg>, s: App, c: kit.Ink, h: f32) {
     }
 }
 
-priv fn head(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
+priv fn head(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
     // The title takes over from the lights as they arrive.
     let seen = light.smooth((s.show.open() - 0.85) / 0.35)
-    v.col("head", ui.Box { gap: 5.0, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
+    v.col("head", ui.Box { gap: 9.0, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
         v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             kit.say(mut v, "name", "MemeHelp", kit.bold(34.0), c.ink)
+            kit.say(mut v, "version", VERSION, kit.font(14.0), c.muted)
             v.space()
             if !s.me.is_empty() { kit.say(mut v, "me", "@${s.me}", kit.bold(14.0), c.ink) }
             // Not in the middle of a look, which belongs to the current name.
             if s.step is .Rest { kit.quiet(mut v, c, "change", if s.me.is_empty() { "Set my GitHub username" } else { "Change" }, Msg.Change) }
             kit.quiet(mut v, c, "go", if s.step is .Rest { "Refresh" } else { "Asking…" }, Msg.Refresh)
         }
-        if s.board is .Some(b) { kit.para(mut v, "sum", summary(s, b), kit.bold(17.0), if b.yours() > 0 { c.alert } else { c.ink }) }
-        kit.say(mut v, "repo", if s.board.is_some() { "${repo()} · updated ${age(s.seen_ns, s.now_ns)}" } else { repo() }, kit.font(13.5), c.muted)
+        let line = if s.due { "A change of yours was merged. See it in My work." } else { summary(s) }
+        let yours = match s.board { .Some(b) => b.yours() > 0, .None => false }
+        if !line.is_empty() { kit.para(mut v, "sum", line, kit.bold(17.0), if s.due { c.good } else if yours { c.alert } else { c.ink }) }
+        kit.strip(mut v, c, "tabs", w, [("t${t.0.at()}", t.1.clone(), s.tab == t.0, Msg.Turn { tab: t.0 }) for t in TABS])
         if !s.problem.is_empty() { kit.para(mut v, "problem", s.problem, kit.bold(14.0), c.alert) }
     }
 }
 
-priv fn age(then_ns: i64, now_ns: i64) -> str {
-    let mins = if now_ns > then_ns { ((now_ns - then_ns) / 60000000000).to_u64() } else { 0u64 }
-    if mins == 0 { "just now" } else { "${github.count(mins, "minute")} ago" }
+pub fn Tab.at(t: Tab) -> u64 { match t { .Galaxy => 0, .Work => 1, .Repos => 2, .Sizes => 3, .Charts => 4, .System => 5 } }
+
+fn age(then_ns: i64, now_ns: i64) -> str {
+    let mins = github.minutes(then_ns, now_ns)
+    if mins == 0 { "just now" } else { "${github.span(mins)} ago" }
+}
+
+/// The current repository and the pinned ones, to switch between them.
+priv fn picks(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
+    let all: Vec<(str, str, bool, Msg)> = []
+    if !s.pins.contains(s.repo) { all.push(("r-${s.repo}", s.repo.clone(), true, Msg.Pick { repo: s.repo.clone() })) }
+    for r in s.repos { if s.pins.contains(r.name) { all.push(("r-${r.name}", "★ ${r.name}", r.name == s.repo, Msg.Pick { repo: r.name.clone() })) } }
+    all.push(("all", "All ${s.repos.len()} repositories…", false, Msg.Turn { tab: .Repos }))
+    v.col("picks", ui.Box { gap: 6.0 }) { mut v =>
+        kit.strip(mut v, c, "strip", w, all)
+        if s.pins.is_empty() { kit.para(mut v, "tip", "Pin a repository in the list to have it here.", kit.font(13.0), c.muted) }
+    }
 }
 
 /// The left column: a card for each change that was just merged or is open, then the count.
@@ -107,19 +134,26 @@ priv fn mine(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink, w: f32) {
     let i: u64 = 0
     let party = s.show.cheer()
     for p in b.over {
-        if !b.is_fresh(p.number) { continue }
+        if !b.is_fresh(p) { continue }
         // It is shown as it was, and then the merge lands.
         let done = party >= 0.0
         let at = 2.0 + light.inout((party + 0.35) / 0.5)
         change(mut v, s, c, w, i, p, at, light.blend(light.CYAN, light.GREEN, light.smooth(party / 0.4)), if done { c.good } else { c.accent }, if done { "Merged" } else { "Waiting on them" },
-            if done { "Your change is in the project. Thank you." } else { "A maintainer has to merge it." }, "", "Open", "pull/${p.number}")
+            if done { "Your change is in the project. Thank you." } else { "A maintainer has to merge it." }, "", "Open", "${p.repo}/pull/${p.number}")
         i += 1
     }
     for m in b.mine {
         let t = m.standing
         let yours = t.turn is .Yours
         change(mut v, s, c, w, i, m.pull, if t.stop is .Checks { 1.0 } else { 2.0 }, if yours { light.GOLD } else { light.CYAN }, if yours { c.alert } else { c.accent }, if yours { "Your turn" } else { "Waiting on them" },
-            t.next, "${t.checks} · opened ${github.ago(m.pull.created_at, s.now_ns)}", t.action, within(t.link, "pull/${m.pull.number}"))
+            t.next, "${t.checks} · opened ${github.ago(m.pull.created_at, s.now_ns)}", t.action, within(t.link, "${m.pull.repo}/pull/${m.pull.number}"))
+        i += 1
+    }
+    if !b.more.is_empty() {
+        kit.card(mut v, "more", c.line, come(s, i)) { mut v =>
+            kit.say(mut v, "k", "MORE OPEN CHANGES", kit.bold(12.0), c.muted)
+            for p in b.more { link(mut v, s, c, "m-${id(p)}", p.title, "${p.repo} #${p.number} · opened ${github.ago(p.created_at, s.now_ns)}", "${p.repo}/pull/${p.number}", true, 0.0) }
+        }
         i += 1
     }
     record(mut v, s, b, c, i)
@@ -133,9 +167,9 @@ priv fn change(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, i: u64, p: githu
     let merged = tag == "Merged"
     let inner = w - 48.0
     let gap = (inner - 80.0) / 3.0
-    kit.card(mut v, "p${p.number}", if yours || merged { color.with_alpha(0.7) } else { c.line }, come(s, i)) { mut v =>
+    kit.card(mut v, "p${id(p)}", if yours || merged { color.with_alpha(0.7) } else { c.line }, come(s, i)) { mut v =>
         v.row("top", ui.Box { align: .Center }) { mut v =>
-            kit.say(mut v, "k", "YOUR CHANGE  #${p.number}", kit.bold(12.0), c.muted)
+            kit.say(mut v, "k", "${p.repo}  #${p.number}", kit.bold(12.0), c.muted)
             v.space()
             kit.tag(mut v, "tag", tag, color)
         }
@@ -153,7 +187,7 @@ priv fn change(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, i: u64, p: githu
                     v.text_box("n${n}", STOPS[n], .Fixed { pt: 80.0 }, .Hug, v.style(ui.Style { font: kit.bold(12.5), text_align: .Some(.Center), color: .Some(if n.to_f32() <= at + 0.5 { c.ink } else { c.faint }) }))
                 }
             }
-            if s.show.cheer() < light.BURST && b_fresh(s, p.number) {
+            if s.show.cheer() < light.BURST && b_fresh(s, p) {
                 v.stack("burst", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
                     let b: Vec<ui.engine.TriInst> = []
                     light.burst(mut b, s.show.cheer(), s.show.hop)
@@ -168,13 +202,14 @@ priv fn change(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32, i: u64, p: githu
         }
     }
 }
-priv fn b_fresh(s: App, number: u64) -> bool { match s.board { .Some(b) => b.is_fresh(number), .None => false } }
+priv fn b_fresh(s: App, p: github.Pull) -> bool { match s.board { .Some(b) => b.is_fresh(p), .None => false } }
 
 /// The count of merged changes in its ring, and the changes that are over.
 priv fn record(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink, i: u64) {
     kit.card(mut v, "record", c.line, come(s, i)) { mut v =>
         kit.say(mut v, "k", "YOUR TRACK RECORD", kit.bold(12.0), c.muted)
         if s.me.is_empty() { kit.para(mut v, "who", "Set your GitHub username above to see your changes here.", kit.font(15.0), c.ink); return }
+        if s.board.is_none() { kit.para(mut v, "wait", if s.step is .Rest { "Your changes could not be loaded. Press Refresh to ask again." } else { "Asking GitHub…" }, kit.font(15.0), c.muted); return }
         let total = b.merged()
         let hit = s.show.cheer() - light.LAND
         let roll = light.spring(hit)
@@ -192,13 +227,17 @@ priv fn record(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink, i: u64) {
             }
             v.col("words", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                 kit.say(mut v, "a", if total == 1 { "change merged" } else { "changes merged" }, kit.bold(20.0), c.ink)
-                kit.para(mut v, "b", if total > 0 { "Your work is part of the project." } else if b.mine.is_empty() { "Propose a change and the first merge lights up this ring." } else { "Your first merge lights up this ring." }, kit.font(14.5), c.muted)
+                kit.para(mut v, "b", if b.cut { "Counted among your newest ${b.over.len()}." } else if total > 0 { "Your work is part of 6529." } else if b.mine.is_empty() { "Propose a change and the first merge lights up this ring." } else { "Your first merge lights up this ring." }, kit.font(14.5), c.muted)
             }
         }
+        let shown: u64 = 0
         for p in b.over {
+            if shown == PAST { break }
+            shown += 1
             let done = match p.merged_at { .Some(at) => "Merged ${github.ago(at, s.now_ns)}", .None => "Closed without being merged" }
-            link(mut v, s, c, "o${p.number}", "#${p.number}  ${p.title}", done, "pull/${p.number}", p.merged_at.is_some(), 0.0)
+            link(mut v, s, c, "o-${id(p)}", p.title, "${p.repo} #${p.number} · ${done}", "${p.repo}/pull/${p.number}", p.merged_at.is_some(), 0.0)
         }
+        if b.over.len() > PAST { kit.para(mut v, "older", "And ${b.over.len() - PAST}${if b.cut { " or more" } else { "" }} older ones.", kit.font(13.5), c.muted) }
     }
 }
 
@@ -208,31 +247,38 @@ priv fn number(mut v: ui.View<Msg>, key: str, n: u64, top: f32, seen: f32, c: ki
     }
 }
 
-priv fn leads(mut v: ui.View<Msg>, s: App, b: Board, c: kit.Ink) {
-    let free: u64 = 0
-    for l in b.leads { if l.open() { free += 1 } }
+/// The most rows in the list of past changes and in the list of issues.
+const PAST: u64 = 8
+const ROWS: u64 = 30
+
+/// The issues of the current repository.
+priv fn leads(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
     kit.card(mut v, "leads", c.line, come(s, 1)) { mut v =>
         v.col("head", ui.Box { gap: 4.0 }) { mut v =>
             kit.say(mut v, "title", "Where I can help", kit.bold(20.0), c.ink)
-            kit.para(mut v, "about", "Problems and questions people reported. ${free} of ${b.leads.len()} have no pull request yet.", kit.font(14.5), c.muted)
+            let when = match repo_at(s, s.repo) { .Some(r) => github.ago(r.pushed_at ?? "", s.now_ns), .None => "" }
+            kit.para(mut v, "repo", if when.is_empty() { s.repo.clone() } else { "${s.repo} · updated ${when}" }, kit.bold(14.5), c.accent)
         }
-        if b.leads.is_empty() { kit.para(mut v, "none", "No open issues right now.", kit.font(15.0), c.ink) }
+        let .Some(h) = help_at(s, s.repo) else {
+            kit.para(mut v, "wait", if s.step is .Rest { "The issues could not be loaded. Press Refresh to ask again." } else { "Asking GitHub…" }, kit.font(15.0), c.muted)
+            return
+        }
+        let free = h.free()
+        kit.para(mut v, "about", if h.leads.is_empty() { "No open issues right now." } else { "Problems and questions people reported. ${free} of ${h.leads.len()} have no pull request yet." }, kit.font(14.5), c.muted)
         v.col("list", ui.Box { gap: 4.0 }) { mut v =>
-            let i: u64 = 0
-            for l in b.leads {
-                if l.open() { link(mut v, s, c, "i${l.issue.number}", l.issue.title, "#${l.issue.number} · ${facts(l, s.now_ns)}", "issues/${l.issue.number}", true, late(s, i)); i += 1 }
-            }
-            if free < b.leads.len() {
-                v.col("t", ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, right: 0.0, bottom: 4.0 } }) { mut v => kit.say(mut v, "taken", "Someone is already on these", kit.bold(14.0), c.muted) }
-            }
-            for l in b.leads {
-                if !l.open() { link(mut v, s, c, "i${l.issue.number}", l.issue.title, "#${l.issue.number} · ${facts(l, s.now_ns)}", "issues/${l.issue.number}", false, late(s, i)); i += 1 }
+            for i in 0..std.num.min(h.leads.len(), ROWS) {
+                let l = h.leads[i]
+                if !l.open() && (i == 0 || h.leads[i - 1].open()) {
+                    v.col("t", ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, right: 0.0, bottom: 4.0 } }) { mut v => kit.say(mut v, "taken", "Someone is already on these", kit.bold(14.0), c.muted) }
+                }
+                link(mut v, s, c, "i${l.issue.number}", l.issue.title, "#${l.issue.number} · ${facts(l, s.now_ns)}", "${s.repo}/issues/${l.issue.number}", l.open(), late(s, i))
             }
         }
+        if h.leads.len() > ROWS { v.row("rest", ui.Box {}) { mut v => kit.quiet(mut v, c, "go", "See all ${h.leads.len()} on GitHub", Msg.Visit { path: "${s.repo}/issues" }) } }
     }
 }
 /// How far issue `i` still is from its place, 1 to 0: they come in one after the other.
-priv fn late(s: App, i: u64) -> f32 { 1.0 - light.spring(s.show.open() - 0.8 - 0.07 * std.num.min(i, 14u64).to_f32()) }
+priv fn late(s: App, i: u64) -> f32 { 1.0 - light.spring(s.show.view() - 0.3 - 0.07 * std.num.min(i, 14u64).to_f32()) }
 
 /// What to know about an issue before opening it.
 priv fn facts(l: github.Lead, now_ns: i64) -> str {

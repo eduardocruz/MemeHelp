@@ -1,0 +1,145 @@
+namespace app
+
+const DAY: i64 = 1767571200000000000
+
+priv fn two() -> App {
+    let s = App { now_ns: DAY }
+    s.repos = [github.Repo { name: "a", pushed_at: .Some("2026-01-02T00:00:00Z"), default_branch: .Some("ma/in") }, github.Repo { name: "b", pushed_at: .Some("2026-01-01T00:00:00Z") }]
+    s
+}
+priv fn hears(mut s: App, text: str) { answered_aside(mut s, 200i32, std.bytes.of_str(text), 0) }
+const EMPTY: str = r#"{"total_count":0,"items":[]}"#
+
+test "it counts issues first, then sizes, activity and waiting times, the pinned ones before the others" {
+    let s = two()
+    s.pins = ["b"]
+    assert question(mut s) == "/search/issues?per_page=100&sort=created&q=org:6529-Collections+is:public+is:issue+is:open&page=1" && s.aside
+    hears(mut s, r#"{"total_count":2,"items":[{"number":1,"title":"One","created_at":"2026-01-01T00:00:00Z","comments":0,"repository_url":"https://api.github.com/repos/6529-Collections/a"},{"number":2,"title":"Two","created_at":"2026-01-01T00:00:00Z","comments":0,"repository_url":"https://api.github.com/repos/6529-Collections/a"}]}"#)
+    assert question(mut s).contains("+is:pr+is:open")
+    hears(mut s, r#"{"total_count":1,"items":[{"number":3,"title":"Fixes #1","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{},"repository_url":"https://api.github.com/repos/6529-Collections/a"}]}"#)
+    let .Some(h) = help_at(s, "a") else { assert false; return }
+    assert h.leads.len() == 2 && h.free() == 1 && help_at(s, "b").is_some()
+    assert question(mut s) == "/repos/6529-Collections/b/git/trees/HEAD?recursive=1"
+    hears(mut s, r#"{"tree":[{"path":"src","mode":"x"},{"path":"src/a.rs","size":100},{"path":"b.png","size":900}],"truncated":false}"#)
+    let .Some(f) = fact_at(s, "b") else { assert false; return }
+    assert f.code == 100 && f.all == 1000 && s.facts_unsaved && s.chart.store.is_some()
+    assert question(mut s) == "/repos/6529-Collections/a/git/trees/ma%2Fin?recursive=1"
+    hears(mut s, r#"{"tree":[]}"#)
+    assert question(mut s) == "/repos/6529-Collections/b/stats/participation"
+    hears(mut s, "{\"all\":[9,1,2,3,4,5,6,7,8,9,10,11,12]}")
+    assert s.facts[0].weeks.len() == 12 && s.facts[0].weeks[0] == 1
+    hears(mut s, "")
+    let _ = question(mut s)
+    hears(mut s, "{\"all\":[]}")
+    assert question(mut s) == "/search/issues?per_page=100&sort=created&q=repo:6529-Collections/b+is:pr+is:merged"
+    hears(mut s, r#"{"total_count":1,"items":[{"number":3,"title":"x","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"merged_at":"2026-01-01T01:30:00Z"}}]}"#)
+    assert question(mut s) == "/repos/6529-Collections/b/events?per_page=100"
+    hears(mut s, "[]")
+    assert s.facts[0].merge == 90 && s.facts[0].merges == 1 && s.facts[0].replies == 0
+    assert question(mut s).contains("repo:6529-Collections/a+")
+    hears(mut s, EMPTY); let _ = question(mut s); hears(mut s, "[]")
+    assert question(mut s) == "" && counted(s) == (6u64, 6u64)
+    // A day later the activity is old.
+    s.now_ns += 25 * HOUR
+    s.side.tried_ns = s.now_ns
+    assert question(mut s).ends_with("/b/stats/participation")
+}
+
+test "it leaves part of the hour to the person, and goes on when the hour is over" {
+    let s = two()
+    s.side.tried_ns = DAY
+    metered(mut s, false, SPARE, DAY / 1000000000 + 60)
+    assert question(mut s) == ""
+    // A map on screen may use what is left.
+    s.chart.repo = "a"
+    s.chart.lack = "a"
+    assert question(mut s).contains("/a/git/trees/")
+    metered(mut s, false, 0, DAY / 1000000000 + 60)
+    s.side.want = .Nothing
+    assert question(mut s) == "" && s.core.full == 60
+    s.chart.lack = ""
+    s.now_ns += 61000000000
+    assert question(mut s).contains("/git/trees/")
+}
+
+test "the person's own questions come first" {
+    let s = two()
+    assert question(mut s).starts_with("/search/") && s.aside
+    start(mut s)
+    assert question(mut s).starts_with("/orgs/") && !s.aside
+}
+
+test "what fails is asked again later, and others go on" {
+    let s = two()
+    s.side.tried_ns = DAY
+    assert question(mut s).contains("/a/git/")
+    answered_aside(mut s, 404i32, [], 0)
+    assert question(mut s).contains("/b/git/") && s.problem == ""
+    answered_aside(mut s, 202i32, [], 0)
+    assert question(mut s).contains("/a/stats/")
+    s.now_ns += HOUR / 30 + 1
+    s.side.want = .Nothing
+    assert question(mut s).contains("/b/git/")
+    // Out of questions without a word about when: it waits by itself.
+    answered_aside(mut s, 403i32, [], 0)
+    assert question(mut s) == ""
+}
+
+test "the map of all repositories, then one, then a folder" {
+    let s = two()
+    s.facts = [Fact { name: "a", code: 10, all: 900, sized_ns: 1 }, Fact { name: "b", code: 20, all: 30, sized_ns: 1 }]
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(Msg.Turn { tab: .Sizes }, mut cmds)
+    assert s.chart.tiles.len() == 2 && s.chart.tiles[0].name == "b"
+    s.on(Msg.Every, mut cmds)
+    assert s.chart.tiles[0].name == "a"
+    s.on(Msg.Every, mut cmds)
+    s.on(Msg.Map { repo: "a" }, mut cmds)
+    assert s.chart.load == "a" && s.chart.tiles.is_empty()
+    s.chart.load = ""
+    loaded(mut s, "a", [sizes.File { path: "src/x/a.rs", size: 5 }, sizes.File { path: "m.py", size: 9 }], false)
+    assert s.chart.tiles.len() == 2 && s.chart.tiles[1].folder && !s.chart.tiles[0].folder
+    s.on(Msg.Into { at: "src/" }, mut cmds)
+    assert s.chart.tiles.len() == 1 && s.chart.tiles[0].name == "x"
+}
+
+test "addresses are escaped" {
+    assert escaped("a b/ü#?.rs", true) == "a%20b/%C3%BC%23%3F.rs" && escaped("a/b", false) == "a%2Fb"
+}
+
+test "every place and link of the system is spelled like its repository" {
+    let all = system.places()
+    for i in 0..all.len() { assert github.valid_repo(all[i].repo) && all[i].group < 6; for j in 0..i { assert all[i].repo != all[j].repo } }
+    for l in system.links() { assert system.find(all, l.from).name != l.from && system.find(all, l.to).name != l.to && l.from != l.to }
+}
+
+test "bubbles never touch and stay inside" {
+    let r: Vec<f32> = [18.0 + 2.4 * i.to_f32() for i in 0..30u64]
+    r.reverse()
+    let all = packed(r, 480.0, 380.0)
+    assert all.len() == 30
+    for i in 0..30u64 {
+        let (x, y, a) = all[i]
+        assert a > 2.0 && x - a > 0.0 && y - a > 0.0 && x + a < 480.0 && y + a < 380.0
+        for j in 0..i { let (dx, dy) = (x - all[j].0, y - all[j].1); assert (dx * dx + dy * dy).sqrt() > a + all[j].2 }
+    }
+}
+
+test "a click lands on the thing at its place, and only there" {
+    let s = two()
+    s.facts = [Fact { name: "a", code: 100, all: 100, sized_ns: 1 }, Fact { name: "b", code: 50, all: 50, sized_ns: 1 }]
+    s.show.still = true
+    s.show.leave()
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(Msg.Turn { tab: .Sizes }, mut cmds)
+    let w = ui.Scene.open<Msg>(8192, 1120.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step(s, mut shell, ui.TestText {})
+    let tiles = ui.key("root").child("page").child("w").child("map").child("tiles")
+    let .Some(r) = w.rect_of(tiles.child("@t-b").child("t-b")) else { assert false; return }
+    let .Some(q) = w.rect_of(tiles.child("@t-a").child("t-a")) else { assert false; return }
+    assert q.w * q.h > r.w * r.h * 1.8
+    w.input(mut s, ui.Input.Down { x: q.x + q.w * 0.5, y: q.y + q.h * 0.5 })
+    w.input(mut s, ui.Input.Up { x: q.x + q.w * 0.5, y: q.y + q.h * 0.5 })
+    assert s.chart.repo == "a"
+}

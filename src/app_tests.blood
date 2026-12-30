@@ -10,57 +10,168 @@ priv fn asking(name: str) -> App {
 /// GitHub answers the current question with `text`.
 priv fn says(mut s: App, text: str) { answered(mut s, 200i32, std.bytes.of_str(text), 0) }
 
-const PULLS: str = r#"[{"number":7,"title":"Mine","state":"open","created_at":"2026-01-01T00:00:00Z","head":{"sha":"abc"},"body":"Fixes #1","user":{"login":"Ana"}},{"number":6,"title":"Old","state":"closed","created_at":"2026-01-01T00:00:00Z","head":{"sha":"d"},"body":null,"user":{"login":"Ana"},"merged_at":"2026-01-02T00:00:00Z"}]"#
-const ISSUES: str = r#"[{"number":1,"title":"One","created_at":"2026-01-01T00:00:00Z","comments":0},{"number":2,"title":"Two","created_at":"2026-01-01T00:00:00Z","comments":3},{"number":7,"title":"Mine","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"url":"x"}}]"#
+const REPOS: str = r#"[{"name":"old","pushed_at":"2026-01-01T00:00:00Z"},{"name":"6529-validator","pushed_at":"2026-01-03T00:00:00Z"},{"name":"new","pushed_at":"2026-01-04T00:00:00Z","description":null},{"name":"../x"}]"#
+const NONE: str = r#"{"total_count":0,"items":[]}"#
+const OPEN: str = r#"{"total_count":1,"items":[{"number":7,"title":"Mine","state":"open","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{},"repository_url":"https://api.github.com/repos/6529-Collections/new"}]}"#
+const PAST_ONE: str = r#"{"total_count":1,"items":[{"number":6,"title":"Old","state":"closed","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"merged_at":"2026-01-02T00:00:00Z"},"repository_url":"https://api.github.com/repos/6529-Collections/old"}]}"#
+const ISSUES: str = r#"[{"number":1,"title":"One","created_at":"2026-01-01T00:00:00Z","comments":0},{"number":2,"title":"Two","created_at":"2026-01-01T00:00:00Z","comments":3},{"number":7,"title":"Mine","body":"Fixes #1","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"url":"x"}}]"#
+
+/// Someone without a username, with everything on screen.
+priv fn guest() -> App { let s = asking(""); says(mut s, REPOS); says(mut s, ISSUES); s }
+priv fn does(mut s: App, msg: Msg) { let cmds = ui.Cmds.new<Msg>(); s.on(msg, mut cmds) }
 
 test "a whole look, one question after the other" {
     let s = asking(" ana ")
     assert path(s) == "/users/ana"
     says(mut s, "{\"login\":\"Ana\",\"id\":1}")
     assert s.me == "Ana" && s.unsaved && !s.asking
-    assert path(s).ends_with("/pulls?state=all&per_page=100&page=1")
-    says(mut s, PULLS)
-    assert path(s).ends_with("/issues?state=open&per_page=100&page=1")
-    says(mut s, ISSUES)
-    assert path(s).ends_with("/pulls/7")
-    says(mut s, "{\"mergeable\":null}")
-    assert path(s).ends_with("/issues/7/timeline?per_page=100&page=1")
+    assert path(s) == "/orgs/6529-Collections/repos?type=public&per_page=100&page=1"
+    says(mut s, REPOS)
+    assert shelf(s) == ["new", "6529-validator", "old"]
+    assert path(s).starts_with("/search/issues?") && path(s).ends_with("+author:Ana+is:open")
+    says(mut s, OPEN)
+    assert path(s).ends_with("+is:closed&page=1")
+    says(mut s, PAST_ONE)
+    assert path(s) == "/repos/6529-Collections/new/pulls/7"
+    says(mut s, r#"{"mergeable":null,"head":{"sha":"abc"}}"#)
+    assert path(s).ends_with("/new/issues/7/timeline?per_page=100&page=1")
     says(mut s, "[]")
-    assert path(s).ends_with("/commits/abc/check-runs?per_page=100")
+    assert path(s).ends_with("/new/commits/abc/check-runs?per_page=100")
     says(mut s, "{\"check_runs\":[]}")
-    assert path(s).ends_with("/actions/runs?per_page=100&head_sha=abc")
+    assert path(s).ends_with("/new/actions/runs?per_page=100&head_sha=abc")
     says(mut s, "{\"workflow_runs\":[{\"status\":\"completed\",\"conclusion\":\"action_required\"}]}")
+    assert path(s) == "/repos/6529-Collections/6529-validator/issues?state=open&per_page=100&page=1"
+    says(mut s, ISSUES)
     assert path(s) == "" && s.problem == ""
     let .Some(b) = s.board else { assert false; return }
-    assert b.mine.len() == 1 && b.mine[0].standing.turn is .Theirs
-    assert b.over.len() == 1 && b.over[0].number == 6
-    assert b.leads.len() == 2 && b.leads[0].issue.number == 2 && b.leads[1].pulls == [7u64]
+    assert b.mine.len() == 1 && b.mine[0].standing.turn is .Theirs && b.mine[0].pull.repo == "new"
+    assert b.over.len() == 1 && b.over[0].number == 6 && b.over[0].repo == "old"
+    let .Some(h) = help_at(s, "6529-validator") else { assert false; return }
+    assert h.leads.len() == 2 && h.leads[0].issue.number == 2 && h.leads[1].pulls == [7u64] && h.free() == 1
+}
+
+const AGAIN: str = r#"{"total_count":1,"items":[{"number":7,"title":"Mine","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z","comments":0,"pull_request":{},"repository_url":"https://api.github.com/repos/6529-Collections/new"}]}"#
+priv fn front(mut s: App, open: str) { says(mut s, REPOS); says(mut s, open); says(mut s, NONE) }
+
+test "the first view doesn't wait for the close looks, and quiet pull requests are not asked about again" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    start(mut s)
+    says(mut s, REPOS)
+    says(mut s, AGAIN)
+    assert s.show.left.is_none()
+    says(mut s, NONE)
+    assert s.show.left.is_some() && s.board.is_none() && path(s).ends_with("/pulls/7") && summary(s).starts_with("Asking")
+    says(mut s, r#"{"mergeable":true,"head":{"sha":"abc"}}"#); says(mut s, "[]"); says(mut s, "{\"check_runs\":[]}"); says(mut s, "{\"workflow_runs\":[]}"); says(mut s, "[]")
+    assert s.step is .Rest
+    s.now_ns += STALE_NS + 1
+    start(mut s); front(mut s, AGAIN)
+    assert path(s).contains("/issues?")
+    says(mut s, "[]")
+    let .Some(b) = s.board else { assert false; return }
+    assert b.mine.len() == 1
+    // Something happened, the person asked, or it was long ago.
+    start(mut s); front(mut s, std.text.replace(AGAIN, "2026-01-02", "2026-01-03"))
+    assert path(s).ends_with("/pulls/7")
+    let t = App { ..s.clone() }
+    t.step = .Rest
+    does(mut t, .Refresh); front(mut t, AGAIN)
+    assert path(t).ends_with("/pulls/7")
+    s.step = .Rest
+    s.now_ns += TRUST_NS
+    start(mut s); front(mut s, AGAIN)
+    assert path(s).ends_with("/pulls/7")
+}
+
+test "the app opens with what it last saw, and keeps it when GitHub refuses" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    start(mut s); front(mut s, AGAIN)
+    says(mut s, r#"{"mergeable":true,"head":{"sha":"abc"}}"#); says(mut s, "[]"); says(mut s, "{\"check_runs\":[]}"); says(mut s, "{\"workflow_runs\":[]}"); says(mut s, ISSUES)
+    assert s.last_unsaved
+    let text = std.json.encode(last(s))
+    let old: Option<Last> = try std.json.decode<Last>(text)
+    let .Some(l) = old else { assert false; return }
+    let t = App { me: "Ana", typed: "Ana", now_ns: NOW + 60000000000, known: s.known.clone() }
+    restore(mut t, l.clone())
+    assert t.repos.len() == 3 && t.show.left.is_some() && !stale(t) && path(t) == ""
+    let .Some(b) = t.board else { assert false; return }
+    assert b.mine.len() == 1 && b.mine[0].standing.turn is .Theirs && help_at(t, "6529-validator").is_some()
+    t.now_ns = NOW + STALE_NS + 1
+    assert stale(t)
+    start(mut t)
+    answered(mut t, 403i32, [], t.now_ns / 1000000000 + 600)
+    assert t.repos.len() == 3 && t.board.is_some() && t.problem.ends_with("in 11 minutes. What you see is from 30 minutes ago.")
+    // A merge found on the way in comes on screen.
+    t.now_ns += STALE_NS + 1
+    merged_look(mut t)
+    assert t.tab is .Work && !t.due && t.show.party.is_some()
+    // Someone else's is not shown.
+    let u = App { me: "Bo", now_ns: NOW + 1 }
+    restore(mut u, l.clone())
+    assert u.repos.is_empty()
 }
 
 test "without a username the issues still show" {
-    let s = asking("")
-    says(mut s, PULLS)
-    says(mut s, ISSUES)
-    let .Some(b) = s.board else { assert false; return }
-    assert b.mine.is_empty() && b.over.is_empty() && b.leads.len() == 2
+    let s = guest()
+    assert s.step is .Rest && s.board.is_none() && help_at(s, "6529-validator").is_some()
+    assert summary(s) == "1 issue with nobody on it yet."
+}
+
+test "only the newest open changes get a close look" {
+    let one = r#"{"number":7,"title":"M","state":"open","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{},"repository_url":"https://api.github.com/repos/6529-Collections/new"}"#
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    start(mut s)
+    says(mut s, REPOS)
+    says(mut s, "{\"total_count\":9,\"items\":[${std.text.join([one.clone() for _ in 0..9u64], ",")}]}")
+    assert s.look.open.len() == CLOSE_LOOKS && s.look.board.more.len() == 3
+}
+
+test "switching asks for the issues of a repository once" {
+    let s = guest()
+    does(mut s, .Pick { repo: "new" })
+    assert s.repo == "new" && s.unsaved && s.tab is .Work
+    assert path(s) == "/repos/6529-Collections/new/issues?state=open&per_page=100&page=1"
+    // Another one is picked before the answer is here.
+    does(mut s, .Pick { repo: "old" })
+    says(mut s, "[]")
+    assert path(s).contains("/old/issues?")
+    says(mut s, "[]")
+    does(mut s, .Pick { repo: "new" })
+    assert path(s) == ""
+    s.now_ns += STALE_NS + 1
+    does(mut s, .Pick { repo: "old" })
+    assert path(s).contains("/old/issues?")
+}
+
+test "pinned repositories come first, archived ones are gone until they are brought back" {
+    let s = guest()
+    does(mut s, .Pin { repo: "old" })
+    assert shelf(s) == ["old", "new", "6529-validator"] && s.unsaved
+    does(mut s, .Archive { repo: "old" })
+    assert shelf(s) == ["new", "6529-validator"] && s.pins.is_empty()
+    // The current one gives way to the next.
+    does(mut s, .Archive { repo: "6529-validator" })
+    assert s.repo == "new" && shelf(s) == ["new"]
+    does(mut s, .Archive { repo: "old" })
+    assert shelf(s) == ["new", "old"]
+    does(mut s, .Pin { repo: "6529-validator" })
+    assert shelf(s) == ["6529-validator", "new", "old"] && s.archived.is_empty()
 }
 
 test "a failed look keeps the last one and says why" {
-    let s = asking("")
-    says(mut s, PULLS); says(mut s, ISSUES)
+    let s = guest()
     start(mut s)
     answered(mut s, 0i32, [], 0)
-    assert s.board.is_some() && s.step is .Rest && s.problem.contains("internet")
+    assert s.help.len() == 1 && s.repos.len() == 3 && s.step is .Rest && s.problem.contains("internet")
     start(mut s)
     assert s.problem == ""
     answered(mut s, 403i32, [], NOW / 1000000000 + 600)
-    assert s.board.is_some() && s.problem.ends_with("Try again in 11 minutes.")
+    assert s.problem.contains("Try again in 11 minutes.")
     start(mut s)
     answered(mut s, 403i32, [], 0)
-    assert s.problem.ends_with("Try again in a few minutes.")
+    assert s.problem.contains("Try again in a few minutes.")
     start(mut s)
     says(mut s, "<html>")
-    assert s.board.is_some() && s.step is .Rest && s.problem.contains("could not be read")
+    assert s.repos.len() == 3 && s.step is .Rest && s.problem.contains("could not be read")
 }
 
 test "usernames that don't exist or can't" {
@@ -83,70 +194,77 @@ test "it looks again by itself, but not while looking or right after a failure" 
 }
 
 test "the username is asked for once, and changing it can be called off" {
-    let s = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some([]) }
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some("") }
     start(mut s)
-    assert path(s).contains("/pulls?")
-    says(mut s, "[]"); says(mut s, "[]")
-    let cmds = ui.Cmds.new<Msg>()
-    s.on(Msg.Change, mut cmds)
+    assert path(s).starts_with("/orgs/")
+    says(mut s, REPOS); says(mut s, NONE); says(mut s, NONE); says(mut s, "[]")
+    does(mut s, .Change)
     s.now_ns += STALE_NS + 1
-    assert s.asking && !stale(s)
+    assert s.asking && !stale(s) && question(mut s) == ""
     s.typed = ""
-    s.on(Msg.Refresh, mut cmds)
+    does(mut s, .Refresh)
     assert s.asking && s.step is .Rest && s.problem == "Type your GitHub username."
     s.typed = "bo"
-    s.on(Msg.Leave, mut cmds)
+    does(mut s, .Leave)
     assert !s.asking && s.me == "Ana" && s.board.is_some() && !s.unsaved && s.problem == ""
 }
 
-test "skipping the username still shows the issues" {
+test "skipping the username still shows the repositories" {
     let s = App { asking: true, now_ns: NOW }
-    let cmds = ui.Cmds.new<Msg>()
-    s.on(Msg.Leave, mut cmds)
-    assert !s.asking && path(s).contains("/pulls?")
+    does(mut s, .Leave)
+    assert !s.asking && path(s).starts_with("/orgs/")
 }
 
-const MERGED: str = r#"[{"number":7,"title":"Mine","state":"closed","created_at":"2026-01-01T00:00:00Z","head":{"sha":"abc"},"user":{"login":"Ana"},"merged_at":"2026-01-03T00:00:00Z"},{"number":6,"title":"Old","state":"closed","created_at":"2026-01-01T00:00:00Z","head":{"sha":"d"},"user":{"login":"Ana"},"merged_at":"2026-01-02T00:00:00Z"}]"#
-priv fn merged_look(mut s: App) { start(mut s); says(mut s, MERGED); says(mut s, "[]") }
+const MERGED: str = r#"{"total_count":2,"items":[{"number":7,"title":"Mine","state":"closed","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"merged_at":"2026-01-03T00:00:00Z"},"repository_url":"https://api.github.com/repos/6529-Collections/new"},{"number":6,"title":"Old","state":"closed","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{"merged_at":"2026-01-02T00:00:00Z"},"repository_url":"https://api.github.com/repos/6529-Collections/old"}]}"#
+priv fn merged_look(mut s: App) { start(mut s); says(mut s, REPOS); says(mut s, NONE); says(mut s, MERGED); says(mut s, "[]") }
 
 test "a merge is celebrated once, and never on the first look" {
     let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
     merged_look(mut s)
     let .Some(first) = s.board else { assert false; return }
-    assert first.fresh.is_empty() && s.show.party.is_none() && s.unsaved && first.merged() == 2
+    assert first.fresh.is_empty() && s.show.party.is_none() && s.unsaved && first.merged() == 2 && s.tab is .Galaxy
     // The app was closed when #7 was merged.
-    let t = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some([6u64]) }
+    let t = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some("2026-01-02T00:00:00Z") }
     merged_look(mut t)
     let .Some(b) = t.board else { assert false; return }
-    assert b.fresh == [7u64] && t.show.party.is_some() && t.unsaved && t.known == .Some([7u64, 6u64])
+    assert b.fresh == ["new#7"] && t.show.party.is_some() && t.unsaved && t.known == .Some("2026-01-03T00:00:00Z") && t.tab is .Work
     let when = t.show.party
     t.unsaved = false
     merged_look(mut t)
     let .Some(again) = t.board else { assert false; return }
-    assert again.is_fresh(7) && t.show.party == when && !t.unsaved
+    assert again.fresh == ["new#7"] && t.show.party == when && !t.unsaved
+}
+
+test "a merge that arrives while another view is open waits for its card" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW, known: .Some("2026-01-02T00:00:00Z") }
+    start(mut s); says(mut s, REPOS); says(mut s, NONE); says(mut s, NONE); says(mut s, "[]")
+    merged_look(mut s)
+    assert s.due && s.show.party.is_none() && s.tab is .Galaxy
+    does(mut s, .Turn { tab: .Work })
+    assert !s.due && s.show.party.is_some()
 }
 
 priv fn one(turn: github.Turn) -> Mine {
     Mine {
-        pull: github.Pull { number: 1, title: "", state: "open", created_at: "", head: github.Head { sha: "" } }
+        pull: github.Pull { repo: "a", number: 1, title: "", open: true, created_at: "" }
         standing: github.Standing { turn, next: "", checks: "", stop: .Review, action: "", link: "" }
     }
 }
 
+priv fn sum(mine: Vec<Mine>) -> str { summary(App { me: "Ana", board: .Some(Board { mine: mine.clone() }) }) }
+
 test "the summary counts whose turn it is" {
-    let s = App { me: "Ana" }
-    assert summary(s, Board {}).ends_with("Pick an issue to help with.")
-    assert summary(s, Board { mine: [one(.Theirs)] }) == "Nothing needs you right now. 1 change is waiting on them."
-    assert summary(s, Board { mine: [one(.Yours), one(.Theirs), one(.Theirs)] }) == "1 change needs you. 2 changes are waiting on them."
-    assert summary(s, Board { mine: [one(.Yours), one(.Yours)] }) == "2 changes need you."
-    assert summary(App {}, Board {}) == "0 issues with nobody on them yet."
+    assert sum([]).ends_with("Pick an issue to help with.")
+    assert sum([one(.Theirs)]) == "Nothing needs you right now. 1 change is waiting on them."
+    assert sum([one(.Yours), one(.Theirs), one(.Theirs)]) == "1 change needs you. 2 changes are waiting on them."
+    assert sum([one(.Yours), one(.Yours)]) == "2 changes need you."
 }
 
-test "a button never leaves the project" {
-    assert within("https://github.com/${repo()}/pull/7#issuecomment-1", "x") == "pull/7#issuecomment-1"
-    assert within("https://github.com/other/place/pull/7", "pull/7") == "pull/7"
-    assert within("https://evil.example/${repo()}/", "pull/7") == "pull/7"
-    assert within("", "pull/7") == "pull/7"
+test "a button never leaves the organization" {
+    assert within("https://github.com/6529-Collections/a/pull/7#issuecomment-1", "x") == "a/pull/7#issuecomment-1"
+    assert within("https://github.com/other/place/pull/7", "a/pull/7") == "a/pull/7"
+    assert within("https://evil.example/6529-Collections/", "a/pull/7") == "a/pull/7"
+    assert within("", "a/pull/7") == "a/pull/7"
 }
 
 priv fn pass(mut a: Show, n: u64, used: bool, front: bool) { for _ in 0..n { a.tick(0.1, used, front) } }
