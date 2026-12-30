@@ -67,6 +67,8 @@ const SPARE_SEARCHES: u64 = 4
 pub fn Meter.now(m: Meter, now_ns: i64) -> u64 { if m.reset_s > 0 && now_ns / 1000000000 > m.reset_s { m.full } else { m.left } }
 /// Takes in what GitHub said about its limit.
 pub fn metered(mut s: App, search: bool, left: u64, reset_s: i64) {
+    // More than anyone gets without an account.
+    if !search && left > 60 { s.core.full = 5000 }
     if search { s.search.left = left; s.search.reset_s = reset_s } else { s.core.left = left; s.core.reset_s = reset_s }
 }
 
@@ -99,8 +101,8 @@ pub fn question(mut s: App) -> str {
     if s.side.want is .Nothing { s.side.want = pick(s) }
     let (ask, search) = match s.side.want {
         .Nothing => ("", false)
-        .Issues { page } => ("/search/issues?per_page=100&sort=created&q=org:${ORG}+is:issue+is:open&page=${page}", true)
-        .Pulls { page } => ("/search/issues?per_page=100&sort=created&q=org:${ORG}+is:pr+is:open&page=${page}", true)
+        .Issues { page } => ("/search/issues?per_page=100&sort=created&q=org:${ORG}+is:public+is:issue+is:open&page=${page}", true)
+        .Pulls { page } => ("/search/issues?per_page=100&sort=created&q=org:${ORG}+is:public+is:pr+is:open&page=${page}", true)
         .Files { repo } => { let branch = match repo_at(s, repo) { .Some(r) => r.default_branch ?? "HEAD", .None => "HEAD" }; ("/repos/${ORG}/${repo}/git/trees/${escaped(branch, false)}?recursive=1", false) }
         .Weeks { repo } => ("/repos/${ORG}/${repo}/stats/participation", false)
         .Merges { repo } => ("/search/issues?per_page=100&sort=created&q=repo:${ORG}/${repo}+is:pr+is:merged", true)

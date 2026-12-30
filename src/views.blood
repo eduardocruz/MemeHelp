@@ -35,7 +35,7 @@ priv fn title(mut v: ui.View<Msg>, c: kit.Ink, what: str, about: str) {
 /// Says what still has to be counted, while something has.
 priv fn counting(mut v: ui.View<Msg>, s: App, c: kit.Ink) {
     let (n, all) = counted(s)
-    if n < all { kit.para(mut v, "counting", "Still counting, ${n * 100 / std.num.max(1u64, all)}% done. Without an account GitHub answers 60 questions an hour, so the first time takes a few hours. The results are kept on this Mac.", kit.font(13.0), c.muted) }
+    if n < all { kit.para(mut v, "counting", "Still counting, ${n * 100 / std.num.max(1u64, all)}% done. ${if s.core.full > 60 { "This takes a few minutes the first time." } else { "Without an account GitHub answers 60 questions an hour, so the first time takes a few hours." }} The results are kept on this Mac.", kit.font(13.0), c.muted) }
 }
 
 // ---- The galaxy ----

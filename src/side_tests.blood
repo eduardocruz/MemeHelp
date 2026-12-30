@@ -13,7 +13,7 @@ const EMPTY: str = r#"{"total_count":0,"items":[]}"#
 test "it counts issues first, then sizes, activity and waiting times, the pinned ones before the others" {
     let s = two()
     s.pins = ["b"]
-    assert question(mut s) == "/search/issues?per_page=100&sort=created&q=org:6529-Collections+is:issue+is:open&page=1" && s.aside
+    assert question(mut s) == "/search/issues?per_page=100&sort=created&q=org:6529-Collections+is:public+is:issue+is:open&page=1" && s.aside
     hears(mut s, r#"{"total_count":2,"items":[{"number":1,"title":"One","created_at":"2026-01-01T00:00:00Z","comments":0,"repository_url":"https://api.github.com/repos/6529-Collections/a"},{"number":2,"title":"Two","created_at":"2026-01-01T00:00:00Z","comments":0,"repository_url":"https://api.github.com/repos/6529-Collections/a"}]}"#)
     assert question(mut s).contains("+is:pr+is:open")
     hears(mut s, r#"{"total_count":1,"items":[{"number":3,"title":"Fixes #1","created_at":"2026-01-01T00:00:00Z","comments":0,"pull_request":{},"repository_url":"https://api.github.com/repos/6529-Collections/a"}]}"#)
@@ -56,7 +56,7 @@ test "it leaves part of the hour to the person, and goes on when the hour is ove
     assert question(mut s).contains("/a/git/trees/")
     metered(mut s, false, 0, DAY / 1000000000 + 60)
     s.side.want = .Nothing
-    assert question(mut s) == ""
+    assert question(mut s) == "" && s.core.full == 60
     s.chart.lack = ""
     s.now_ns += 61000000000
     assert question(mut s).contains("/git/trees/")
