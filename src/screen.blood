@@ -95,6 +95,7 @@ priv fn head(mut v: ui.View<Msg>, s: App, c: kit.Ink, w: f32) {
     v.col("head", ui.Box { gap: 9.0, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
         v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             kit.say(mut v, "name", "MemeHelp", kit.bold(34.0), c.ink)
+            kit.say(mut v, "version", VERSION, kit.font(14.0), c.muted)
             v.space()
             if !s.me.is_empty() { kit.say(mut v, "me", "@${s.me}", kit.bold(14.0), c.ink) }
             // Not in the middle of a look, which belongs to the current name.

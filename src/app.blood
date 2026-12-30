@@ -2,6 +2,8 @@
 /// all repositories in between is in side.blood, and the screen is in screen.blood.
 namespace app
 
+/// Shown next to the name. bundle.sh checks that it is the one in package.blood.
+pub const VERSION: str = "0.3.0"
 /// Whose repositories are followed.
 pub const ORG: str = "6529-Collections"
 /// The repository shown on the first run.
