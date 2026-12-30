@@ -11,34 +11,107 @@ priv fn number(name: str, other: u64) -> u64 needs { std.sys.Env } {
     for i in 0..x.len() { n = n * 10 + (x.byte(i) - 48u8).to_u64() }
     n
 }
-priv fn pull(n: u64, title: str, state: str, merged: str) -> str {
-    let at = if merged.is_empty() { "null" } else { "\"${merged}\"" }
-    "{\"number\":${n},\"title\":\"${title}\",\"state\":\"${state}\",\"created_at\":\"2026-12-25T12:00:00Z\",\"head\":{\"sha\":\"a${n}\"},\"user\":{\"login\":\"${ME}\"},\"merged_at\":${at}}"
+priv fn at(name: str) -> str { ",\"repository_url\":\"https://api.github.com/repos/6529-Collections/${name}\"" }
+priv fn pull(repo: str, n: u64, title: str, open: bool, made: str, merged: str) -> str {
+    let when = if merged.is_empty() { "null" } else { "\"2026-${merged}Z\"" }
+    "{\"number\":${n},\"title\":\"${title}\",\"state\":\"${if open { "open" } else { "closed" }}\",\"created_at\":\"2026-${made}T12:00:00Z\",\"comments\":0,\"user\":{\"login\":\"${ME}\"},\"pull_request\":{\"merged_at\":${when}}${at(repo)}}"
 }
-priv fn issue(n: u64, title: str, at: str, comments: u64, taken: bool) -> str {
+priv fn issue(repo: str, n: u64, title: str, when: str, comments: u64, taken: bool) -> str {
     let who = if taken { "[{\"login\":\"someone\"}]" } else { "[]" }
-    "{\"number\":${n},\"title\":\"${title}\",\"created_at\":\"2026-12-${at}T12:00:00Z\",\"comments\":${comments},\"assignees\":${who}}"
+    "{\"number\":${n},\"title\":\"${title}\",\"created_at\":\"2026-12-${when}T12:00:00Z\",\"comments\":${comments},\"assignees\":${who}${at(repo)}}"
+}
+priv fn list(all: Vec<str>) -> str { "[${std.text.join(all, ",")}]" }
+priv fn found(all: Vec<str>) -> str { "{\"total_count\":${all.len()},\"items\":${list(all)}}" }
+/// The name in an address, between "6529-Collections/" and the next "/".
+priv fn repo_in(ask: str) -> str {
+    for p in system.places() { if ask.contains("6529-Collections/${p.repo}/") || ask.contains("6529-Collections/${p.repo}+") { return p.repo.clone() } }
+    ""
+}
+/// A made-up number for `name`, below `top`.
+priv fn some(name: str, k: u64, top: u64) -> u64 {
+    let n = k * 7919 + 17
+    for i in 0..name.len() { n = (n * 31 + name.byte(i).to_u64()) % 1000003 }
+    n % top
+}
+const NINE: str = "Say that SPEND_ALLOWANCE_SET adds to a live allowance"
+
+priv fn validator_issues() -> Vec<str> {
+    let v = "6529-validator"
+    [issue(v, 37, "UX improvement: clarify daily agreement and network participation", "28", 0, false), issue(v, 36, "Should bugs that only affect the test chain be reported publicly?", "28", 0, false), issue(v, 17, "chain-block: Ahead records the wrong time for a new Ethereum listing", "25", 2, false), issue(v, 7, "The two TDH readers disagree on five kinds of test file", "24", 0, false), issue(v, 2, "Independent release and replay verification tool", "23", 0, false), issue(v, 32, "Distinguish retired checksum downloads from release verification failures", "28", 1, true)]
 }
 
-/// GitHub's answer to the current question in `scene`.
-priv fn reply(s: app.App, scene: str) -> str {
-    let ask = app.path(s)
-    if ask.contains("/pulls?") {
-        let nine = "Say that SPEND_ALLOWANCE_SET adds to a live allowance"
-        let ten = pull(10, "Correct the alert that says the chain bars a key used elsewhere", "closed", "2026-12-29T14:00:00Z")
-        if scene == "merge" { return "[${pull(9, nine, "closed", "2026-12-29T17:59:00Z")},${ten}]" }
-        return "[${pull(9, nine, "open", "")},${pull(12, "Explain what a validator does on its first day", "open", "")},${ten}]"
+/// GitHub's answer to `ask` in `scene`.
+priv fn reply(ask: str, scene: str) -> str {
+    if ask.starts_with("/orgs/") {
+        let all: Vec<str> = []
+        for p in system.places() {
+            // Most were updated in the last days, some long ago.
+            let day = if p.repo == "6529-validator" || p.repo == "6529-desktop" { "12-29" } else if some(p.repo, 1, 4) == 0 { "10-${10 + some(p.repo, 2, 20)}" } else { "12-${10 + some(p.repo, 2, 19)}" }
+            all.push("{\"name\":\"${p.repo}\",\"pushed_at\":\"2026-${day}T${10 + some(p.repo, 3, 7)}:00:00Z\",\"default_branch\":\"main\",\"description\":\"A made-up description of ${p.name}. It has a second sentence.\"}")
+        }
+        return list(all)
     }
-    if ask.contains("/issues?") {
-        return "[${issue(37, "UX improvement: clarify daily agreement and network participation", "28", 0, false)},${issue(36, "Should bugs that only affect the test chain be reported publicly?", "28", 0, false)},${issue(17, "chain-block: Ahead records the wrong time for a new Ethereum listing", "25", 2, false)},${issue(7, "The two TDH readers disagree on five kinds of test file", "24", 0, false)},${issue(2, "Independent release and replay verification tool", "23", 0, false)},${issue(32, "Distinguish retired checksum downloads from release verification failures", "28", 1, true)}]"
+    if ask.contains("author:") {
+        let ten = pull("6529-validator", 10, "Correct the alert that says the chain bars a key used elsewhere", false, "12-25", "12-29T14:00:00")
+        let more = [pull("6529-desktop", 41, "Remember the window size", false, "11-02", "11-04T10:00:00"), pull("Janus", 8, "Explain the second example", false, "09-10", "09-19T10:00:00"), pull("6529-writer", 3, "Fix two typos in the guide", false, "09-08", "09-08T19:00:00")]
+        if ask.contains("is:open") { return found(if scene == "merge" { [] } else { [pull("6529-validator", 9, NINE, true, "12-25", ""), pull("6529-desktop", 52, "Explain what a validator does on its first day", true, "12-27", "")] }) }
+        let over: Vec<str> = if scene == "merge" { [pull("6529-validator", 9, NINE, false, "12-25", "12-29T17:59:00"), move ten] } else { [move ten] }
+        for m in more { over.push(m.clone()) }
+        return found(over)
+    }
+    if ask.contains("+is:issue") {
+        let all = validator_issues()
+        for p in system.places() { if p.repo != "6529-validator" && some(p.repo, 4, 5) > 0 { let n = some(p.repo, 5, 5) * some(p.repo, 6, 9) / 2 + 1; for i in 0..n { all.push(issue(p.repo, i + 1, "A made-up issue", "20", 0, some(p.repo, i, 3) == 0)) } } }
+        return found(all)
+    }
+    if ask.contains("+is:merged") { return found([pull(repo_in(ask), i + 1, "x", false, "12-0${1 + i % 3}", "12-0${1 + i % 3 + some(repo_in(ask), 7, 5)}T${12 + some(repo_in(ask), 8, 11)}:${10 + some(repo_in(ask), 9, 49)}:00") for i in 0..9u64]) }
+    if ask.contains("+is:open") { return found([]) }
+    if ask.contains("/issues?") { return list(validator_issues()) }
+    if ask.contains("/git/trees/") {
+        let all: Vec<str> = []
+        let name = repo_in(ask)
+        for a in 0..4 + some(name, 10, 9) {
+            for b in 0..1 + some(name, a + 20, 7) {
+                for f in 0..2 + some(name, a * 9 + b, 6) {
+                    let end = ["rs", "ts", "tsx", "sol", "py", "css", "md", "sh", "png"][if a % 3 == 0 { some(name, 77, 5) } else { some(name, a * 31 + b * 7 + f / 3, 9) }]
+                    let size = 400 + some(name, a * 100 + b * 10 + f, 90) * some(name, a, 40) * (1 + some(name, 99, 30))
+                    all.push("{\"path\":\"${["src", "crates", "docs", "app", "tests", "scripts", "web", "contracts", "tools", "api", "core", "site", "lib"][a]}/${["net", "chain", "store", "view", "keys", "sync", "rules"][b]}/${["main", "lib", "state", "check", "index", "types", "read", "write"][f]}.${end}\",\"size\":${size}}")
+                }
+            }
+        }
+        all.push("{\"path\":\"README.md\",\"size\":9000}")
+        return "{\"tree\":${list(all)},\"truncated\":false}"
+    }
+    if ask.contains("/participation") { let name = repo_in(ask); return "{\"all\":[${std.text.join(["${some(name, i + 40, 4) * some(name, i + 60, 30)}" for i in 0..52u64], ",")}]}" }
+    if ask.contains("/events?") {
+        let all: Vec<str> = []
+        for i in 0..5u64 {
+            let about = "\"pull_request\":{\"number\":${i + 1}}"
+            all.push("{\"created_at\":\"2026-12-${20 + i}T${12 + some(repo_in(ask), 12, 11)}:30:00Z\",\"actor\":{\"login\":\"b\"},\"payload\":{\"action\":\"created\",${about},\"review\":{}}}")
+        }
+        for i in 0..5u64 { all.push("{\"created_at\":\"2026-12-${20 + i}T12:00:00Z\",\"actor\":{\"login\":\"a\"},\"payload\":{\"action\":\"opened\",\"pull_request\":{\"number\":${i + 1}}}}") }
+        return list(all)
     }
     if ask.contains("/timeline?") {
         if ask.contains("/9/") { return "[{\"event\":\"committed\",\"committer\":{\"date\":\"2026-12-25T12:00:00Z\"}},{\"event\":\"commented\",\"user\":{\"login\":\"maintainer\"},\"created_at\":\"2026-12-28T12:00:00Z\"}]" }
         return "[]"
     }
     if ask.contains("/check-runs") { return "{\"check_runs\":[{\"status\":\"completed\",\"conclusion\":\"success\"}]}" }
-    if ask.contains("/actions/") { return if ask.contains("a12") { "{\"workflow_runs\":[{\"conclusion\":\"action_required\"}]}" } else { "{\"workflow_runs\":[]}" } }
-    "{\"mergeable\":true}"
+    if ask.contains("/actions/") { return if ask.contains("a52") { "{\"workflow_runs\":[{\"conclusion\":\"action_required\"}]}" } else { "{\"workflow_runs\":[]}" } }
+    "{\"mergeable\":true,\"head\":{\"sha\":\"a${if ask.ends_with("/52") { "52" } else { "9" }}\"}}"
+}
+
+/// Answers everything the app asks, as if GitHub had no limit.
+priv fn answer(mut s: app.App, scene: str) {
+    loop {
+        app.metered(mut s, true, 10, 0)
+        app.metered(mut s, false, 60, 0)
+        let ask = app.question(mut s)
+        if ask.is_empty() { break }
+        let text = reply(ask, scene)
+        if s.aside { app.answered_aside(mut s, 200i32, std.bytes.of_str(text), 0) } else { app.answered(mut s, 200i32, std.bytes.of_str(text), 0) }
+    }
+    if !s.chart.load.is_empty() { s.chart.lack = std.mem.replace(mut s.chart.load, "") }
 }
 
 pub fn main() -> u8 { provide { std.sys.Host, ui.WindowHost } { match try record() { .Ok(c) => c, .Err(_) => 9u8 } } }
@@ -48,16 +121,25 @@ priv fn record() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } fails { 
     let (w, h) = (number("W", 1120).to_f32(), number("H", 800).to_f32())
     let (fps, from, to, every) = (number("FPS", 30), number("FROM", 0), number("TO", 1), number("EVERY", 1))
     let s = app.App { now_ns: NOW }
-    if scene == "welcome" { s.asking = true } else { s.me = ME; s.typed = ME; s.known = .Some([10u64]); app.start(mut s) }
+    if scene == "welcome" { s.asking = true } else { s.me = ME; s.typed = ME; s.known = .Some("2026-12-29T14:00:00Z"); s.pins = ["6529-validator", "6529-desktop"]; s.archived = ["6529-gradient"]; app.start(mut s) }
     s.show.still = scene == "still"
     let sh = ui.Window.open(w, h, "MemeHelp", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2u8 }
-    let view = ui.Scene.open<app.Msg>(2048, w, h)
+    let view = ui.Scene.open<app.Msg>(8192, w, h)
+    let tab = std.sys.Env.var("TAB") ?? (if scene == "turn" || scene == "still" { "My work" } else { "" })
+    let turned = false
     let out = std.sys.Fs.open(std.sys.Env.var("OUT") ?? "out.raw", .Truncate)?
     defer { let _ = try std.sys.Fs.close(move out) }
     for f in 0..to {
         // GitHub takes a second and a half in this story.
-        if s.show.t > 1.5 { while !app.path(s).is_empty() { app.answered(mut s, 200i32, std.bytes.of_str(reply(s, scene)), 0) } }
+        if s.show.t > 1.5 { answer(mut s, scene) }
+        if s.show.t > 1.6 && !turned {
+            turned = true
+            let cmds = ui.Cmds.new<app.Msg>()
+            for t in app.TABS { if t.1 == tab && s.tab != t.0 { s.on(app.Msg.Turn { tab: t.0 }, mut cmds) } }
+            let map = std.sys.Env.var("MAP") ?? ""
+            if !map.is_empty() { s.on(app.Msg.Map { repo: map.clone() }, mut cmds) }
+        }
         // The layout is needed a little ahead, to aim the lights.
         if f + 3 >= from {
             view.input(mut s, ui.Input.Tick { now_ns: f * 1000000000 / fps + 1 })

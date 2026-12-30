@@ -1,6 +1,7 @@
 #!/bin/sh
 # Draws the app without opening a window, on a Mac or on Linux, with made-up answers from GitHub.
 # usage: tests/picture.sh <turn|merge|welcome|still> <second> <picture.png> [width] [height]
+# TAB=Charts shows another view, by the name on its button; MAP=6529-ai opens the map of a repository.
 # On Linux it needs a Vulkan driver and wgpu-native v29. It also needs ffmpeg, to write the PNG.
 set -e
 [ $# -ge 3 ] || { sed -n '3p' "$0" >&2; exit 1; }

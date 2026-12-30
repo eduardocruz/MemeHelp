@@ -1,0 +1,281 @@
+/// What the app counts about all repositories while nothing else is asked: open issues, sizes, weekly
+/// activity and waiting times. GitHub answers 60 questions an hour without an account, so this
+/// goes one question at a time, leaves some of the hour to the person, and keeps the results on disk.
+namespace app
+
+/// What is known about one repository. A time of 0 means never.
+@derive(std.Json)
+pub struct Fact {
+    name: str
+    /// Bytes of code, and of everything.
+    code: u64 = 0
+    all: u64 = 0
+    /// `pushed_at` when the files were listed.
+    pushed: str = ""
+    sized_ns: i64 = 0
+    /// Commits in each of the last 12 weeks, the oldest first.
+    weeks: Vec<u64> = []
+    counted_ns: i64 = 0
+    /// The usual minutes until someone else's first word and until the merge, and from how many
+    /// pull requests that is.
+    reply: u64 = 0
+    replies: u64 = 0
+    merge: u64 = 0
+    merges: u64 = 0
+    timed_ns: i64 = 0
+}
+
+@derive(Eq, Copy) pub enum What { Files, Weeks, Times }
+
+pub enum Want { Nothing, Issues { page: u64 }, Pulls { page: u64 }, Files { repo: str }, Weeks { repo: str }, Merges { repo: str }, Deeds { repo: str } }
+
+pub struct Side {
+    want: Want = .Nothing
+    issues: Vec<github.Issue> = []
+    /// When all open issues were last asked for, and last arrived.
+    tried_ns: i64 = 0
+    got_ns: i64 = 0
+    /// What failed, and when to try again.
+    later: Vec<(What, str, i64)> = []
+}
+
+/// The map on screen.
+pub struct Chart {
+    /// The repository it shows, "" for all.
+    repo: str = ""
+    /// The folder it shows: "" or "src/".
+    at: str = ""
+    every: bool = false
+    tiles: Vec<sizes.Tile> = []
+    /// The files of `of`, and whether GitHub left some out.
+    of: str = ""
+    files: Vec<sizes.File> = []
+    cut: bool = false
+    /// The files of this repository are to be read from disk, "" for none.
+    load: str = ""
+    /// They weren't there: GitHub has to be asked.
+    lack: str = ""
+    /// A repository and its files, to be written to disk.
+    store: Option<(str, str)> = .None
+}
+
+const HOUR: i64 = 3600000000000
+/// Questions left to the person: this many of the hour, and of the minute for searches.
+const SPARE: u64 = 24
+const SPARE_SEARCHES: u64 = 4
+
+pub fn Meter.now(m: Meter, now_ns: i64) -> u64 { if m.reset_s > 0 && now_ns / 1000000000 > m.reset_s { m.full } else { m.left } }
+/// Takes in what GitHub said about its limit.
+pub fn metered(mut s: App, search: bool, left: u64, reset_s: i64) {
+    if search { s.search.left = left; s.search.reset_s = reset_s } else { s.core.left = left; s.core.reset_s = reset_s }
+}
+
+pub fn fact_at(s: App, name: str) -> Option<view Fact> {
+    for i in 0..s.facts.len() { if s.facts[i].name == name { return s.facts.get_view(i) } }
+    .None
+}
+/// Where the fact about `name` is, after adding an empty one if there was none.
+priv fn slot(mut s: App, name: str) -> u64 {
+    for i in 0..s.facts.len() { if s.facts[i].name == name { return i } }
+    s.facts.push(Fact { name: name.clone() })
+    s.facts.len() - 1
+}
+
+/// How many of the repositories on the shelf have a size, activity and waiting times.
+pub fn counted(s: App) -> (u64, u64) {
+    let (n, all): (u64, u64) = (0, 0)
+    for name in shelf(s) {
+        all += 3
+        if fact_at(s, name) is .Some(f) { if f.sized_ns > 0 { n += 1 }; if f.counted_ns > 0 { n += 1 }; if f.timed_ns > 0 { n += 1 } }
+    }
+    (n, all)
+}
+
+/// The next question for GitHub, "" when there is none now. The person's own come first.
+pub fn question(mut s: App) -> str {
+    let front = path(s)
+    if !front.is_empty() { s.aside = false; return front }
+    if s.asking || s.repos.is_empty() { return "" }
+    if s.side.want is .Nothing { s.side.want = pick(s) }
+    let (ask, search) = match s.side.want {
+        .Nothing => ("", false)
+        .Issues { page } => ("/search/issues?per_page=100&sort=created&q=org:${ORG}+is:issue+is:open&page=${page}", true)
+        .Pulls { page } => ("/search/issues?per_page=100&sort=created&q=org:${ORG}+is:pr+is:open&page=${page}", true)
+        .Files { repo } => { let branch = match repo_at(s, repo) { .Some(r) => r.default_branch ?? "HEAD", .None => "HEAD" }; ("/repos/${ORG}/${repo}/git/trees/${escaped(branch, false)}?recursive=1", false) }
+        .Weeks { repo } => ("/repos/${ORG}/${repo}/stats/participation", false)
+        .Merges { repo } => ("/search/issues?per_page=100&sort=created&q=repo:${ORG}/${repo}+is:pr+is:merged", true)
+        .Deeds { repo } => ("/repos/${ORG}/${repo}/events?per_page=100", false)
+    }
+    if ask.is_empty() { return "" }
+    // A map the person is looking at doesn't wait.
+    let wanted = match s.side.want { .Files { repo } => repo == s.chart.lack, _ => false }
+    let left = if search { s.search.now(s.now_ns) } else { s.core.now(s.now_ns) }
+    if left <= (if search { SPARE_SEARCHES } else if wanted { 0u64 } else { SPARE }) {
+        // It may be a while; something else may be more urgent by then.
+        if !(s.side.want is .Issues { page: _ } | .Pulls { page: _ } | .Deeds { repo: _ }) { s.side.want = .Nothing }
+        return ""
+    }
+    s.aside = true
+    ask
+}
+
+/// `text` as part of an address; `slash` keeps "/" as it is.
+pub fn escaped(text: str, slash: bool) -> str {
+    let out = ""
+    let b = std.bytes.of_str(text)
+    for i in 0..b.len() {
+        let c = b[i]
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || (slash && c == '/') { std.text.push_byte(mut out, c) }
+        else { out.push("%"); std.text.push_hex_u64_upper(mut out, c.to_u64(), 2) }
+    }
+    out
+}
+
+/// What to count next: what is on screen, then issues, then what is missing, then what is old.
+priv fn pick(s: App) -> Want {
+    if !s.chart.lack.is_empty() && !resting(s, .Files, s.chart.lack) { return .Files { repo: s.chart.lack.clone() } }
+    if s.now_ns - s.side.tried_ns > HOUR { return .Issues { page: 1 } }
+    let order: Vec<str> = shelf(s)
+    for missing in [true, false] {
+        for what in [What.Files, What.Weeks, What.Times] {
+            for name in order {
+                if resting(s, what, name) { continue }
+                let (at, old) = match fact_at(s, name) {
+                    .None => (0i64, false)
+                    .Some(f) => match what {
+                        .Files => (f.sized_ns, f.pushed != pushed(s, name) && s.now_ns - f.sized_ns > 72 * HOUR)
+                        .Weeks => (f.counted_ns, s.now_ns - f.counted_ns > 24 * HOUR)
+                        .Times => (f.timed_ns, s.now_ns - f.timed_ns > 72 * HOUR)
+                    }
+                }
+                if if missing { at == 0 } else { old } {
+                    return match what { .Files => .Files { repo: name.clone() }, .Weeks => .Weeks { repo: name.clone() }, .Times => .Merges { repo: name.clone() } }
+                }
+            }
+        }
+    }
+    .Nothing
+}
+priv fn pushed(s: App, name: str) -> str { match repo_at(s, name) { .Some(r) => (r.pushed_at ?? "").clone(), .None => "" } }
+priv fn resting(s: App, what: What, name: str) -> bool {
+    for (w, n, until) in s.side.later { if w == what && n == name && s.now_ns < until { return true } }
+    false
+}
+priv fn rest(mut s: App, what: What, name: str, ns: i64) {
+    s.side.later.retain { x => !(x.0 == what && x.1 == name) }
+    s.side.later.push((what, name.clone(), s.now_ns + ns))
+}
+
+/// Takes the answer to a question of this file in. What fails is tried again later, without a word.
+pub fn answered_aside(mut s: App, status: i32, body: [u8], reset_s: i64) {
+    let want = std.mem.replace(mut s.side.want, .Nothing)
+    if status == 200i32 { if (try learn(mut s, want, body)) is .Ok(_) { return } }
+    let limited = status == 403i32 || status == 429i32
+    // 202: GitHub started counting and has the answer in a minute or two.
+    let wait: i64 = if status == 202i32 { HOUR / 30 } else if limited || status == 0i32 { HOUR / 6 } else { HOUR }
+    match want {
+        .Nothing => {}
+        .Issues { page: _ } | .Pulls { page: _ } => s.side.tried_ns = s.now_ns - HOUR + wait
+        .Files { repo } => rest(mut s, .Files, repo, wait)
+        .Weeks { repo } => rest(mut s, .Weeks, repo, wait)
+        .Merges { repo } | .Deeds { repo } => rest(mut s, .Times, repo, wait)
+    }
+    if limited && reset_s == 0 { let search = want is .Issues { page: _ } | .Pulls { page: _ } | .Merges { repo: _ }; metered(mut s, search, 0, s.now_ns / 1000000000 + (if search { 60 } else { 600 })) }
+}
+
+priv fn learn(mut s: App, want: Want, body: [u8]) fails { std.json.Bad } {
+    match want {
+        .Nothing => {}
+        .Issues { page } => {
+            let got = std.json.decode_bytes<github.Found>(body)?
+            if page == 1 { s.side.issues = [] }
+            let more = got.items.len() == 100 && page < 10
+            for i in got.items { s.side.issues.push(i.clone()) }
+            s.side.want = if more { .Issues { page: page + 1 } } else { .Pulls { page: 1 } }
+        }
+        .Pulls { page } => {
+            let got = std.json.decode_bytes<github.Found>(body)?
+            let more = got.items.len() == 100 && page < 10
+            for i in got.items { s.side.issues.push(i.clone()) }
+            if more { s.side.want = .Pulls { page: page + 1 }; return }
+            let all = std.mem.replace(mut s.side.issues, [])
+            s.side.tried_ns = s.now_ns
+            s.side.got_ns = s.now_ns
+            for r in s.repos.clone() {
+                let own: Vec<github.Issue> = []
+                for i in all { if github.repo_of(i) == r.name { own.push(i.clone()) } }
+                keep(mut s, r.name, github.leads(own, "${ORG}/${r.name}"))
+            }
+        }
+        .Files { repo } => {
+            let got = std.json.decode_bytes<sizes.Tree>(body)?
+            let files = sizes.files(got)
+            let (all, code) = sizes.total(files)
+            let i = slot(mut s, repo)
+            s.facts[i].all = all
+            s.facts[i].code = code
+            let when = pushed(s, repo)
+            s.facts[i].pushed = move when
+            s.facts[i].sized_ns = s.now_ns
+            s.facts_unsaved = true
+            let cut = got.truncated ?? false
+            s.chart.store = .Some((repo.clone(), sizes.write(files, cut)))
+            if s.chart.repo == repo { loaded(mut s, repo, move files, cut) } else if s.chart.repo.is_empty() { chart(mut s) }
+        }
+        .Weeks { repo } => {
+            let got = std.json.decode_bytes<Weeks>(body)?
+            let i = slot(mut s, repo)
+            let n = got.all.len()
+            s.facts[i].weeks = [got.all[k] for k in n - std.num.min(n, 12)..n]
+            s.facts[i].counted_ns = s.now_ns
+            s.facts_unsaved = true
+        }
+        .Merges { repo } => {
+            let got = std.json.decode_bytes<github.Found>(body)?
+            let waits: Vec<u64> = []
+            for x in got.items { let p = github.pull_of(x); if p.merged_at is .Some(at) { waits.push(github.minutes(github.when_ns(p.created_at), github.when_ns(at))) } }
+            let i = slot(mut s, repo)
+            s.facts[i].merge = github.middle(waits)
+            s.facts[i].merges = waits.len()
+            s.side.want = .Deeds { repo: repo.clone() }
+        }
+        .Deeds { repo } => {
+            let waits = github.replies(std.json.decode_bytes<Vec<github.Deed>>(body)?)
+            let i = slot(mut s, repo)
+            s.facts[i].reply = github.middle(waits)
+            s.facts[i].replies = waits.len()
+            s.facts[i].timed_ns = s.now_ns
+            s.facts_unsaved = true
+        }
+    }
+}
+@derive(std.Json) priv struct Weeks { all: Vec<u64> }
+
+// ---- The map ----
+
+/// Puts the files of `repo` on the map.
+pub fn loaded(mut s: App, repo: str, move files: Vec<sizes.File>, cut: bool) {
+    s.chart.of = repo.clone()
+    s.chart.files = move files
+    s.chart.cut = cut
+    s.chart.lack = ""
+    chart(mut s)
+}
+
+/// Works the map out again. For a repository whose files aren't here, it asks for them.
+pub fn chart(mut s: App) {
+    s.chart.tiles = []
+    if !(s.tab is .Sizes) { return }
+    if s.chart.repo.is_empty() {
+        s.chart.lack = ""
+        for name in shelf(s) {
+            let .Some(f) = fact_at(s, name) else { continue }
+            let size = if s.chart.every { f.all } else { f.code }
+            if size > 0 { s.chart.tiles.push(sizes.Tile { name: name.clone(), size, kind: .Other, folder: true }) }
+        }
+        s.chart.tiles.sort_by { a, b => b.size.cmp(a.size) }
+        return
+    }
+    if s.chart.of != s.chart.repo { if s.chart.lack != s.chart.repo { s.chart.load = s.chart.repo.clone() }; return }
+    s.chart.tiles = sizes.inside(s.chart.files, s.chart.at, s.chart.every)
+}

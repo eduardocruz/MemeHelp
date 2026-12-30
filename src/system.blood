@@ -1,0 +1,63 @@
+/// How the 6529 repositories fit together. Written by hand from each repository's own description and
+/// README, last checked on 2026-12-29. A repository that isn't here still shows up, among the tools.
+namespace system
+
+@derive(Eq, Copy) pub enum State { Live, Test, Soon, Done }
+pub const GROUPS: [str; 6] = ["Apps", "Services", "6529chain", "Art", "Museum", "Shared tools"]
+
+pub struct Place { repo: str, name: str, group: u64, state: State }
+
+priv fn p(repo: str, name: str, group: u64, state: State) -> Place { Place { repo: repo.clone(), name: name.clone(), group, state } }
+
+pub fn places() -> Vec<Place> {
+    [
+        p("6529seize-frontend", "6529.io", 0, .Live), p("6529-mobile", "Mobile", 0, .Live), p("6529-desktop", "Desktop", 0, .Live), p("6529-ai", "6529 AI", 0, .Test), p("6529-agents", "Agents", 0, .Test)
+        p("6529seize-backend", "Backend", 1, .Live), p("allowlist-api", "Allowlist API", 1, .Live), p("allowlist-lib", "Allowlist library", 1, .Live), p("Janus", "Janus 2.0", 1, .Test), p("6529-p2p", "P2P", 1, .Soon), p("6529-client", "Client", 1, .Test)
+        p("6529-validator", "Validator", 2, .Test), p("6529-bridge", "Bridge", 2, .Soon), p("6529-approvals", "Approvals", 2, .Soon), p("nftdelegation", "NFTDelegation", 2, .Done)
+        p("6529-stream", "Stream", 3, .Soon), p("6529-stream-sdk", "Stream SDK", 3, .Soon), p("6529-nextgen", "NextGen", 3, .Live), p("6529-TheMemes-Distribution", "Memes distribution", 3, .Live), p("6529-gradient", "Gradient", 3, .Done), p("6529-memelab", "Meme Lab", 3, .Done)
+        p("6529networkmuseum", "Museum", 4, .Live), p("6529-provenance", "Provenance", 4, .Live), p("6529-provenance-app", "Provenance toolkit", 4, .Live), p("alexandria", "Alexandria", 4, .Live)
+        p("6529-updater", "Updater", 5, .Live), p("6529-translate", "Translate", 5, .Live), p("6529-release-coordinator", "Release coordinator", 5, .Live), p("6529-reviewbot", "Review bot", 5, .Live), p("6529-writer", "Writer", 5, .Live), p(".github", "Organization page", 5, .Live)
+    ]
+}
+
+/// The place of `repo`, or one made up for a repository nobody has placed yet.
+pub fn find(all: Vec<Place>, repo: str) -> Place {
+    for x in all { if x.repo == repo { return x.clone() } }
+    p(repo, repo, 5, .Live)
+}
+
+/// `from` uses `to`; `what` says for what. `soon`: planned or not live yet.
+pub struct Link { from: str, to: str, what: str, soon: bool }
+priv fn l(from: str, to: str, what: str, soon: bool) -> Link { Link { from: from.clone(), to: to.clone(), what: what.clone(), soon } }
+
+pub fn links() -> Vec<Link> {
+    [
+        l("6529seize-frontend", "6529seize-backend", "messages and data", false)
+        l("6529-mobile", "6529seize-frontend", "shows 6529.io", false)
+        l("6529-desktop", "6529seize-backend", "messages, for now", false)
+        l("6529-desktop", "6529-validator", "signed actions", false)
+        l("6529seize-frontend", "6529-validator", "identity, through gateways", false)
+        l("6529-ai", "6529-validator", "agents and inference", false)
+        l("6529-agents", "6529seize-backend", "posts in Waves", false)
+        l("6529seize-backend", "6529-validator", "becoming a gateway", true)
+        l("6529-desktop", "6529-p2p", "direct messages", true)
+        l("6529-mobile", "6529-p2p", "direct messages", true)
+        l("6529-ai", "6529-p2p", "direct messages", true)
+        l("6529-desktop", "6529-client", "checks Waves", false)
+        l("allowlist-api", "allowlist-lib", "runs its plans", false)
+        l("allowlist-lib", "Janus", "moving to it", true)
+        l("allowlist-api", "Janus", "moving to it", true)
+        l("6529-bridge", "6529-validator", "to and from Ethereum", true)
+        l("6529-approvals", "6529-validator", "smart wallets", true)
+        l("6529-stream-sdk", "6529-stream", "reads and shows it", true)
+        l("6529networkmuseum", "6529-provenance", "publishes records", false)
+        l("6529-provenance-app", "6529-provenance", "writes and reads", false)
+        l("alexandria", "6529networkmuseum", "made for it", false)
+        l("6529-desktop", "6529-updater", "checks updates", false)
+        l("6529-ai", "6529-updater", "checks updates", false)
+        l("6529-validator", "6529-updater", "checks updates", false)
+        l("6529seize-frontend", "6529-translate", "translations", false)
+        l("6529-release-coordinator", "6529seize-frontend", "orders releases", false)
+        l("6529-release-coordinator", "6529seize-backend", "orders releases", false)
+    ]
+}
