@@ -97,7 +97,7 @@ int mh_fetch(const uint8_t *path, size_t len) {
         if (!url || ![url.host isEqualToString:@"api.github.com"]) return 0;
         int idle = 0;
         if (!atomic_compare_exchange_strong(&state, &idle, 1)) return 0;
-        dispatch_async(line(), ^{ send(url); });
+        dispatch_async(line(), ^{ ask_github(url); });
         return 1;
     }
 }
