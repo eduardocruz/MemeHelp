@@ -61,7 +61,7 @@ pub struct Chart {
 
 const HOUR: i64 = 3600000000000
 /// Questions left to the person: this many of the hour, and of the minute for searches.
-const SPARE: u64 = 24
+const SPARE: u64 = 18
 const SPARE_SEARCHES: u64 = 4
 
 pub fn Meter.now(m: Meter, now_ns: i64) -> u64 { if m.reset_s > 0 && now_ns / 1000000000 > m.reset_s { m.full } else { m.left } }
@@ -201,6 +201,7 @@ priv fn learn(mut s: App, want: Want, body: [u8]) fails { std.json.Bad } {
             let all = std.mem.replace(mut s.side.issues, [])
             s.side.tried_ns = s.now_ns
             s.side.got_ns = s.now_ns
+            s.last_unsaved = s.seen_ns > 0
             for r in s.repos.clone() {
                 let own: Vec<github.Issue> = []
                 for i in all { if github.repo_of(i) == r.name { own.push(i.clone()) } }

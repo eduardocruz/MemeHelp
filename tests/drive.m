@@ -49,14 +49,15 @@ void mh_drive_start(void) {
     at(5.5, ^{ picture(@"2-unknown-name"); click(560, 484); key(0, kCGEventFlagMaskCommand); });
     at(6.0, ^{ type(getenv("MEMEHELP_USER")); });
     at(6.5, ^{ key(36, 0); });
-    at(13.0, ^{ picture(@"3-galaxy"); click(138, 130); });
-    at(14.5, ^{ picture(@"4-my-work"); if (getenv("MEMEHELP_OPEN")) click(862, 320); });
-    at(15.0, ^{ click(236, 130); });
-    at(16.5, ^{ click(957, 297); });
-    at(17.0, ^{ picture(@"5-repositories"); click(324, 130); });
-    at(18.5, ^{ picture(@"6-sizes"); click(180, 400); });
-    at(21.0, ^{ picture(@"7-one-repository"); click(394, 130); });
-    at(22.5, ^{ picture(@"8-charts"); click(479, 130); });
-    at(24.0, ^{ picture(@"9-how-it-fits"); [window() performClose:nil]; });
-    at(27.0, ^{ printf("window did not close\n"); fflush(stdout); _exit(9); });
+    // The rows are as high as their descriptions, so the first Pin button can move a little.
+    at(16.0, ^{ picture(@"3-galaxy"); click(236, 130); });
+    at(17.5, ^{ click(959, 325); });
+    at(18.5, ^{ picture(@"4-repositories"); click(324, 130); });
+    at(20.0, ^{ picture(@"5-sizes"); click(180, 400); });
+    at(23.0, ^{ picture(@"6-one-repository"); click(394, 130); });
+    at(24.5, ^{ picture(@"7-charts"); click(479, 130); });
+    at(26.0, ^{ picture(@"8-how-it-fits"); click(138, 130); });
+    at(32.0, ^{ picture(@"9-my-work"); if (getenv("MEMEHELP_OPEN")) click(862, 320); });
+    at(33.5, ^{ [window() performClose:nil]; });
+    at(36.0, ^{ printf("window did not close\n"); fflush(stdout); _exit(9); });
 }

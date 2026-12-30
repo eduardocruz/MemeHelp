@@ -44,7 +44,10 @@ pub fn run(dir: str) needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, u
     let quiet = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events = std.buf.filled<ui.engine.HostEvent>(16, quiet)
     let w = ui.Scene.open<Msg>(8192, 1120.0, 800.0)
-    if !s.asking { start(mut s) }
+    if !s.asking {
+        if before(dir) is .Some(old) { restore(mut s, old.clone()) }
+        if s.repos.is_empty() { start(mut s) }
+    }
     let last = std.time.wall_ns()
     let front = true
     loop {
@@ -118,6 +121,10 @@ pub fn work(mut s: App, dir: str) -> bool needs { Native, std.sys.Fs, std.sys.Cl
         let _ = try put(std.path.join(dir, "files"), "${name}.txt", text)
         s.chart.store = .None
     }
+    if s.last_unsaved {
+        s.last_unsaved = false
+        let _ = try put(dir, "last.json", std.json.encode(last(s)))
+    }
     if s.facts_unsaved {
         s.facts_unsaved = false
         let _ = try put(dir, "facts.json", std.json.encode(Facts { facts: s.facts.clone() }))
@@ -140,6 +147,10 @@ priv fn saved(dir: str) -> Settings needs { std.sys.Fs } {
 priv fn kept(dir: str) -> Vec<Fact> needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(std.path.join(dir, "facts.json"))? } catch { _ => return [] }
     try { std.json.decode<Facts>(text)?.facts.clone() } catch { _ => [] }
+}
+priv fn before(dir: str) -> Option<Last> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "last.json"))? } catch { _ => return .None }
+    try { .Some(std.json.decode<Last>(text)?) } catch { _ => .None }
 }
 priv fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?

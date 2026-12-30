@@ -50,6 +50,66 @@ test "a whole look, one question after the other" {
     assert h.leads.len() == 2 && h.leads[0].issue.number == 2 && h.leads[1].pulls == [7u64] && h.free() == 1
 }
 
+const AGAIN: str = r#"{"total_count":1,"items":[{"number":7,"title":"Mine","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z","comments":0,"pull_request":{},"repository_url":"https://api.github.com/repos/6529-Collections/new"}]}"#
+priv fn front(mut s: App, open: str) { says(mut s, REPOS); says(mut s, open); says(mut s, NONE) }
+
+test "the first view doesn't wait for the close looks, and quiet pull requests are not asked about again" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    start(mut s)
+    says(mut s, REPOS)
+    says(mut s, AGAIN)
+    assert s.show.left.is_none()
+    says(mut s, NONE)
+    assert s.show.left.is_some() && s.board.is_none() && path(s).ends_with("/pulls/7")
+    says(mut s, r#"{"mergeable":true,"head":{"sha":"abc"}}"#); says(mut s, "[]"); says(mut s, "{\"check_runs\":[]}"); says(mut s, "{\"workflow_runs\":[]}"); says(mut s, "[]")
+    assert s.step is .Rest
+    s.now_ns += STALE_NS + 1
+    start(mut s); front(mut s, AGAIN)
+    assert path(s).contains("/issues?")
+    says(mut s, "[]")
+    let .Some(b) = s.board else { assert false; return }
+    assert b.mine.len() == 1
+    // Something happened, the person asked, or it was long ago.
+    start(mut s); front(mut s, std.text.replace(AGAIN, "2026-01-02", "2026-01-03"))
+    assert path(s).ends_with("/pulls/7")
+    let t = App { ..s.clone() }
+    t.step = .Rest
+    does(mut t, .Refresh); front(mut t, AGAIN)
+    assert path(t).ends_with("/pulls/7")
+    s.step = .Rest
+    s.now_ns += TRUST_NS
+    start(mut s); front(mut s, AGAIN)
+    assert path(s).ends_with("/pulls/7")
+}
+
+test "the app opens with what it last saw, and keeps it when GitHub refuses" {
+    let s = App { me: "Ana", typed: "Ana", now_ns: NOW }
+    start(mut s); front(mut s, AGAIN)
+    says(mut s, r#"{"mergeable":true,"head":{"sha":"abc"}}"#); says(mut s, "[]"); says(mut s, "{\"check_runs\":[]}"); says(mut s, "{\"workflow_runs\":[]}"); says(mut s, ISSUES)
+    assert s.last_unsaved
+    let text = std.json.encode(last(s))
+    let old: Option<Last> = try std.json.decode<Last>(text)
+    let .Some(l) = old else { assert false; return }
+    let t = App { me: "Ana", typed: "Ana", now_ns: NOW + 60000000000, known: s.known.clone() }
+    restore(mut t, l.clone())
+    assert t.repos.len() == 3 && t.show.left.is_some() && !stale(t) && path(t) == ""
+    let .Some(b) = t.board else { assert false; return }
+    assert b.mine.len() == 1 && b.mine[0].standing.turn is .Theirs && help_at(t, "6529-validator").is_some()
+    t.now_ns = NOW + STALE_NS + 1
+    assert stale(t)
+    start(mut t)
+    answered(mut t, 403i32, [], t.now_ns / 1000000000 + 600)
+    assert t.repos.len() == 3 && t.board.is_some() && t.problem.ends_with("in 11 minutes. What you see is from 30 minutes ago.")
+    // A merge found on the way in comes on screen.
+    t.now_ns += STALE_NS + 1
+    merged_look(mut t)
+    assert t.tab is .Work && !t.due && t.show.party.is_some()
+    // Someone else's is not shown.
+    let u = App { me: "Bo", now_ns: NOW + 1 }
+    restore(mut u, l.clone())
+    assert u.repos.is_empty()
+}
+
 test "without a username the issues still show" {
     let s = guest()
     assert s.step is .Rest && s.board.is_none() && help_at(s, "6529-validator").is_some()
@@ -105,10 +165,10 @@ test "a failed look keeps the last one and says why" {
     start(mut s)
     assert s.problem == ""
     answered(mut s, 403i32, [], NOW / 1000000000 + 600)
-    assert s.problem.ends_with("Try again in 11 minutes.")
+    assert s.problem.contains("Try again in 11 minutes.")
     start(mut s)
     answered(mut s, 403i32, [], 0)
-    assert s.problem.ends_with("Try again in a few minutes.")
+    assert s.problem.contains("Try again in a few minutes.")
     start(mut s)
     says(mut s, "<html>")
     assert s.repos.len() == 3 && s.step is .Rest && s.problem.contains("could not be read")

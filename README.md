@@ -23,11 +23,11 @@ MemeHelp is unofficial. It is not affiliated with or endorsed by 6529.
 
 ## What it does with your data
 
-The app asks for your GitHub username once, the first time you open it. There is no password, and the app only reads what is already public. It talks to `api.github.com` and nothing else. Your username, your pins and your archive are saved on your Mac, in `~/Library/Application Support/MemeHelp/`. So is what the app learned about the repositories, so that it doesn't have to ask again.
+The app asks for your GitHub username once, the first time you open it. There is no password, and the app only reads what is already public. It talks to `api.github.com` and nothing else. Your username, your pins and your archive are saved on your Mac, in `~/Library/Application Support/MemeHelp/`. So is what the app last showed and what it learned about the repositories. It opens with that at once, and still has it when GitHub doesn't answer.
 
 It never downloads a repository. Sizes come from GitHub's list of the files, so they are file sizes, not lines.
 
-Without an account GitHub answers 60 questions an hour. One look takes about 4, plus 4 for each of your 6 newest open pull requests. The app looks again every 30 minutes, or when you press Refresh. With the questions left over it learns the sizes, the activity and the waiting times, about 3 questions for each repository, the pinned ones first. **So the first time, it takes a few hours until every chart is full.** It always leaves some questions for you.
+Without an account GitHub answers 60 questions an hour. One look takes about 4, plus 4 for each of your 6 newest open pull requests. The app looks again every 30 minutes, or when you press Refresh. By itself it asks about a pull request where nothing happened only every two hours; Refresh always asks. With the questions left over it learns the sizes, the activity and the waiting times, about 3 questions for each repository, the pinned ones first. **So the first time, it takes a few hours until every chart is full.** It always leaves some questions for you.
 
 ## How it decides
 
