@@ -25,6 +25,7 @@ pub struct Issue {
     number: u64
     title: str
     created_at: str
+    updated_at: Option<str> = .None
     comments: u64
     state: Option<str> = .None
     user: Option<User> = .None
@@ -36,7 +37,7 @@ pub struct Issue {
 @derive(std.Json) pub struct Found { total_count: u64, items: Vec<Issue> }
 
 /// One of the person's pull requests.
-pub struct Pull { repo: str, number: u64, title: str, open: bool, created_at: str, merged_at: Option<str> = .None }
+@derive(std.Json) pub struct Pull { repo: str, number: u64, title: str, open: bool, created_at: str, updated_at: str = "", merged_at: Option<str> = .None }
 
 /// The name of the repository an issue GitHub found belongs to, "" when it doesn't say.
 pub fn repo_of(i: Issue) -> str {
@@ -46,7 +47,7 @@ pub fn repo_of(i: Issue) -> str {
 }
 pub fn pull_of(i: Issue) -> Pull {
     let merged: Option<str> = match i.pull_request { .Some(m) => m.merged_at.clone(), .None => .None }
-    Pull { repo: repo_of(i), number: i.number, title: i.title.clone(), open: i.state == .Some("open"), created_at: i.created_at.clone(), merged_at: merged }
+    Pull { repo: repo_of(i), number: i.number, title: i.title.clone(), open: i.state == .Some("open"), created_at: i.created_at.clone(), updated_at: (i.updated_at ?? "").clone(), merged_at: merged }
 }
 
 /// GitHub works `mergeable` out in the background: absent means it doesn't know yet.
@@ -71,12 +72,13 @@ pub struct Event {
 @derive(std.Json) pub struct Checks { check_runs: Vec<Check> }
 @derive(std.Json) pub struct Runs { workflow_runs: Vec<Check> }
 
-@derive(Eq, Copy) pub enum Turn { Yours, Theirs }
+@derive(Eq, Copy, std.Json) pub enum Turn { Yours, Theirs }
 
 /// How far a change has come: the stops drawn on its card.
-@derive(Eq, Copy) pub enum Stop { Checks, Review, Merged }
+@derive(Eq, Copy, std.Json) pub enum Stop { Checks, Review, Merged }
 
 /// Where one of the person's open pull requests stands.
+@derive(std.Json)
 pub struct Standing {
     turn: Turn
     /// What has to happen next, in a sentence.
@@ -92,6 +94,7 @@ pub struct Standing {
 }
 
 /// An open issue and the open pull requests that name it.
+@derive(std.Json)
 pub struct Lead {
     issue: Issue
     pulls: Vec<u64>
